@@ -22,13 +22,13 @@ Follow `SETUP-GUIDE.md`. In short: create a project, run `schema.sql`, enable Go
 
 ## Access
 
-- Visitors: view students, teachers, timetables, calendar, exams.
+- Visitors: view teachers, calendar and the exam schedule. Student records need a sign-in (run `update-v12.sql` once).
 - Teachers: sign in with teacher code and TeacherID. They manage their own subjects, timetable, attendance and enrolments. TeacherIDs and birth dates are not publicly readable.
 - Admin: Google sign-in with the email in `schema.sql` and `supabase-config.js`. Full editing, import, backup and activity log.
 
 ## Notes
 
-- Live updates cover students, assignments, timetable, exams and settings. Press Refresh for the rest.
+- Live updates cover assignments, timetable, exams and settings (and students for the admin). Press Refresh for the rest.
 - The Free plan has no backups. Use Backup on the Dashboard monthly.
 - Keep `supabase-config.js` values to the publishable key only. Never use the secret key.
 

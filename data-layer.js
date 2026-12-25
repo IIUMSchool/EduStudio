@@ -47,6 +47,8 @@ const SPEC = {
 
 /** Tables that update live. The others load once and refresh on the Refresh button. */
 const LIVE = ['students', 'teaching_assignments', 'timetable', 'exam_timetable', 'settings', 'relief'];
+/** Tables that only signed-in staff can read (the database enforces it too: see update-v12.sql). */
+const PRIVATE = new Set(['students']);
 const PAGE = 1000;
 const IGNORE = new Set(['TeacherPass', 'LoginCode', 'EnrolBy', 'id']);
 const ONE = (v) => JSON.parse(JSON.stringify(v));
@@ -130,7 +132,7 @@ function wrapErr(e) {
   return err;
 }
 
-/* ---------- offline snapshot (public data only) ---------- */
+/* ---------- offline snapshot (staff-only tables are removed again when nobody is signed in) ---------- */
 const IDB = 'iism-cache-v2';
 const idb = () => new Promise((res, rej) => {
   if (!('indexedDB' in self)) { rej(new Error('no idb')); return; }
@@ -146,11 +148,16 @@ async function idbPut(k, v) {
   try { const db = await idb(); db.transaction('t', 'readwrite').objectStore('t').put(v, k); } catch (e) { /* ignored */ }
 }
 
+async function idbDel(k) {
+  try { const db = await idb(); db.transaction('t', 'readwrite').objectStore('t').delete(k); } catch (e) { /* ignored */ }
+}
+
 /* ---------- the store ---------- */
 export function makeSupabaseStore() {
   const cache = {}, listeners = {}, st = {};
   Object.keys(SPEC).forEach((t) => { cache[t] = new Map(); listeners[t] = new Set(); st[t] = { loaded: false, loading: null, at: 0 }; });
-  let admin = false, channel = null, timers = {};
+  let admin = false, teacher = null, channel = null, channelNo = 0, timers = {};
+  const failed = new Set();   // error callbacks of the staff-only tables
 
   const docs = (t) => [...cache[t].values()].map((d) => ({ ...d }));
   const emit = (t, fromCache = false) => { listeners[t].forEach((cb) => { try { cb(docs(t), fromCache); } catch (e) { console.error(e); } }); };
@@ -167,6 +174,36 @@ export function makeSupabaseStore() {
     return out;
   }
 
+  /** Who is reading: a change of person means the staff-only tables are read again (or emptied). */
+  const reader = () => (admin ? 'admin' : teacher ? `${teacher.code}\u0000${teacher.pass}` : '');
+
+  /** Teachers have no database account, so the student list comes from a function that checks their passcode. */
+  async function fetchStudents() {
+    if (admin) return fetchAll('students', SPEC.students.pk);
+    const out = [];
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await supabase.rpc('staff_students', { p_code: teacher.code, p_pass: teacher.pass }).order('student_id').range(from, from + PAGE - 1);
+      if (error) {
+        if (error.code === 'PGRST202') return fetchAll('students', SPEC.students.pk);   // update-v12.sql has not been run yet
+        throw wrapErr(error);
+      }
+      out.push(...data);
+      if (data.length < PAGE) break;
+    }
+    return out;
+  }
+
+  /** Called after somebody signs in or out. */
+  function readerChanged(before) {
+    if (reader() === before) return;
+    PRIVATE.forEach((t) => {
+      if (!listeners[t].size) return;
+      cache[t] = new Map();
+      st[t].loaded = false;
+      load(t, true).catch((e) => failed.forEach((f) => f(e)));
+    });
+  }
+
   async function loadPrivate(t) {
     const sp = SPEC[t];
     if (!sp.priv || !admin || !st[t].loaded) return;
@@ -179,10 +216,20 @@ export function makeSupabaseStore() {
 
   function load(t, force) {
     const s = st[t];
-    if (s.loading) return s.loading;
-    s.loading = (async () => {
+    const key = PRIVATE.has(t) ? reader() : 'all';
+    if (!key) {   // a visitor: nothing to read, and nothing is left on this device
+      s.key = key; s.loading = null; s.loaded = true; s.at = Date.now();
+      cache[t] = new Map();
+      idbDel(t);
+      emit(t, false);
+      return Promise.resolve();
+    }
+    if (s.loading && s.key === key) return s.loading;
+    s.key = key;
+    const run = (async () => {
       if (!s.loaded && !force) {
         const snap = await idbGet(t);
+        if (s.key !== key) return;
         if (snap && snap.docs && snap.docs.length) {
           cache[t] = new Map(snap.docs.map((d) => [d._id, d]));
           s.loaded = true;
@@ -190,7 +237,8 @@ export function makeSupabaseStore() {
         }
       }
       try {
-        const rows = await fetchAll(t, SPEC[t].pk);
+        const rows = t === 'students' ? await fetchStudents() : await fetchAll(t, SPEC[t].pk);
+        if (s.key !== key) return;   // somebody signed in or out meanwhile
         const list = rows.map((r) => fromRow(t, r));
         idbPut(t, { docs: list, at: Date.now() });
         cache[t] = new Map(list.map((d) => [d._id, d]));
@@ -198,10 +246,11 @@ export function makeSupabaseStore() {
         emit(t, false);
         if (admin) await loadPrivate(t);
       } catch (e) {
-        if (!s.loaded) throw e;
+        if (s.key === key && !s.loaded) throw e;
       }
-    })().finally(() => { s.loading = null; });
-    return s.loading;
+    })().finally(() => { if (s.loading === run) s.loading = null; });
+    s.loading = run;
+    return run;
   }
 
   /** The live connection is closed when the page has been in the background for a while (saves the free database's memory and connections), and reopened with a fresh read on return. */
@@ -213,8 +262,8 @@ export function makeSupabaseStore() {
   }
   function startLive(resync) {
     if (channel || !supabase) return;
-    channel = supabase.channel('iism-live');
-    LIVE.forEach((t) => {
+    channel = supabase.channel(`iism-live-${++channelNo}`);
+    LIVE.filter((t) => admin || !PRIVATE.has(t)).forEach((t) => {
       channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, (p) => {
         const sp = SPEC[t];
         if (p.eventType === 'DELETE') { cache[t].delete(p.old && p.old[sp.pk]); }
@@ -307,24 +356,35 @@ export function makeSupabaseStore() {
 
     subscribe(t, cb, onErr) {
       listeners[t].add(cb);
+      if (onErr && PRIVATE.has(t)) failed.add(onErr);
       if (st[t].loaded) queueMicrotask(() => { if (listeners[t].has(cb)) cb(docs(t), st[t].at === 0); });
       load(t, false).catch((e) => { if (onErr) onErr(e); });
       if (LIVE.includes(t)) { liveWanted = true; startLive(); }
       return () => listeners[t].delete(cb);
     },
 
+    /** The signed-in teacher or staff member ({ code, pass }), or null after signing out. */
+    setTeacher(t) {
+      const before = reader();
+      teacher = t && t.code && t.pass ? { code: t.code, pass: String(t.pass) } : null;
+      readerChanged(before);
+    },
+
     setAdmin(flag) {
+      const before = reader(), was = admin;
       admin = !!flag;
+      readerChanged(before);
+      if (was !== admin && channel) { stopLive(); startLive(); }   // only the admin gets student changes live
       Object.keys(SPEC).forEach((t) => {
         const sp = SPEC[t];
-        if (!sp.priv || !st[t].loaded) return;
+        if (!sp.priv || !st[t].loaded || PRIVATE.has(t)) return;
         if (admin) loadPrivate(t);
         else { cache[t].forEach((d) => sp.priv.f.forEach(([F]) => { delete d[F]; })); emit(t, false); }
       });
     },
 
     async refresh() {
-      const jobs = Object.keys(SPEC).filter((t) => st[t].loaded && t !== 'activity_log').map((t) => load(t, true));
+      const jobs = Object.keys(SPEC).filter((t) => (st[t].loaded || PRIVATE.has(t)) && t !== 'activity_log').map((t) => load(t, true));
       await Promise.all(jobs);
     },
     /** Reload tables that do not update live, when they are older than maxAgeMs. */

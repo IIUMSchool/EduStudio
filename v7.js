@@ -141,7 +141,8 @@ export function installV7(api) {
     if (V.mode === 'month') { renderMonth(); return; }
     V.who = defaultWho();
     const key = dayKey();
-    if (!V.day || V.day.key !== key) loadDay(); else renderTake();
+    // the student list arrives a moment after signing in: read the day again once it is there
+    if (!V.day || V.day.key !== key) loadDay(); else if (!V.loading && !V.day.had && S.students.length) loadDay(true); else renderTake();
   }
 
   /* ----- loading the day ----- */
@@ -164,17 +165,18 @@ export function installV7(api) {
     const key = dayKey();
     if (!force && V.day && V.day.key === key && V.day.fresh && Date.now() - V.day.fresh < 20000) { renderTake(); return; }
     V.loading = true; V.err = '';
+    const had = S.students.length > 0;
     renderTake();
     try {
       let rows = [], overview = [];
       if (V.who === '') overview = await store.attOverview(V.date, c[0], c[1]);
       else { const ids = neededIds(); rows = ids.length ? await store.attDay(V.date, ids, c[0], c[1]) : []; }
       if (key !== dayKey()) return;
-      V.day = { key, rows: (rows || []).map((r) => ({ ...r, p: Number(r.p) })), overview: overview || [], fresh: Date.now() };
+      V.day = { key, rows: (rows || []).map((r) => ({ ...r, p: Number(r.p) })), overview: overview || [], fresh: Date.now(), had };
     } catch (e) {
       V.err = errText(e);
       if (/function .*att_day|schema cache|does not exist/i.test(String(e && e.message))) V.err = 'Attendance is not set up yet. Run update-v7.sql once in Supabase.';
-      V.day = { key, rows: [], overview: [], fresh: 0 };
+      V.day = { key, rows: [], overview: [], fresh: 0, had };
     } finally { V.loading = false; }
     renderTake();
   }

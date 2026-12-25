@@ -109,11 +109,10 @@ async function fetchAll(table, cols, order, mod) {
   return all;
 }
 async function loadRef() {
-  const [staff, classes, subjects, students, assigns, assess, settings] = await Promise.all([
+  const [staff, classes, subjects, assigns, assess, settings] = await Promise.all([
     fetchAll('staff', 'teacher_code,name,role', 'teacher_code'),
     fetchAll('classes', 'class_id,grade,stream', 'class_id'),
     fetchAll('subjects', 'subject_id,name,whole_grade', 'subject_id'),
-    fetchAll('students', 'student_id,name,gender,class,grade,enrolled_subjects', 'student_id'),
     fetchAll('teaching_assignments', 'id,teacher_code,subject_id,grade,class,group_code', 'id', (q) => q.eq('removed', false)),
     fetchAll('assessments', 'id,subject_id,grade,name,type,max_mark,term,assess_date,created_by,created_at', 'created_at'),
     fetchAll('settings', 'id,data', 'id')
@@ -121,15 +120,30 @@ async function loadRef() {
   S.staff = staff;
   S.classes = classes;
   S.subjects = new Map(subjects.map((s) => [s.subject_id, { id: s.subject_id, name: s.name, whole: !!s.whole_grade }]));
-  S.students = students.map((s) => ({ id: s.student_id, name: s.name, gender: s.gender, cls: s.class || '', grade: s.grade, enrolled: s.enrolled_subjects || {} }))
-    .sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
-  S.stuById = new Map(S.students.map((s) => [s.id, s]));
   S.assigns = assigns.filter((a) => a.grade !== null).map((a) => ({ id: a.id, teacher: a.teacher_code, subject: a.subject_id, grade: a.grade, cls: a.class || '', group: a.group_code || '' }));
   S.assess = assess.map((a) => ({ ...a, max_mark: Number(a.max_mark) }));
   const set = new Map(settings.map((r) => [r.id, r.data || {}]));
   S.cfg = normaliseConfig(set.get('marks'));
   S.brand = set.get('branding') || {};
   S.appCfg = set.get('app') || {};
+}
+/** The student list is for signed-in staff only, so it is read after signing in and dropped after signing out. */
+async function loadStudents() {
+  const cols = 'student_id,name,gender,class,grade,enrolled_subjects';
+  let students = [];
+  if (isAdmin()) students = await fetchAll('students', cols, 'student_id');
+  else if (S.me) {
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase.rpc('staff_students', creds()).select(cols).order('student_id').range(from, from + 999);
+      if (error && error.code === 'PGRST202') { students = await fetchAll('students', cols, 'student_id'); break; }   // update-v12.sql has not been run yet
+      if (error) throw error;
+      students = students.concat(data || []);
+      if (!data || data.length < 1000) break;
+    }
+  }
+  S.students = students.map((s) => ({ id: s.student_id, name: s.name, gender: s.gender, cls: s.class || '', grade: s.grade, enrolled: s.enrolled_subjects || {} }))
+    .sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
+  S.stuById = new Map(S.students.map((s) => [s.id, s]));
 }
 /** Marks are fetched one grade at a time (keeps downloads small). */
 async function ensureMarks(grades, force = false) {
@@ -244,11 +258,15 @@ function openTeacherLogin() {
 async function signOut() {
   try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignore */ }
   const wasAdmin = isAdmin();
-  S.me = null; S.marks.clear(); S.loaded.clear(); V.mine.open = null; V.mine.dirty.clear();
+  S.me = null; S.students = []; S.stuById = new Map(); S.marks.clear(); S.loaded.clear(); V.mine.open = null; V.mine.dirty.clear();
   if (wasAdmin) { try { await supabase.auth.signOut(); } catch (e) { /* ignore */ } }
   renderAuth(); buildTabs(); render();
 }
-function afterSignIn() { S.tab = 'mine'; renderAuth(); buildTabs(); render(); }
+async function afterSignIn() {
+  S.tab = 'mine'; renderAuth(); buildTabs();
+  try { await loadStudents(); } catch (e) { console.error(e); toast('Could not load the student list. Press Refresh.', 'error', 7000); }
+  render();
+}
 
 /* ---------- tabs ---------- */
 function tabList() {
@@ -876,7 +894,7 @@ function bind() {
   $('#btn-refresh').addEventListener('click', async () => {
     if (V.mine.dirty.size && !confirm('Unsaved marks will be lost. Refresh anyway?')) return;
     V.mine.dirty.clear();
-    try { await loadRef(); S.loaded.clear(); S.marks.clear(); toast('Refreshed', 'success'); } catch (e) { toast(e.message, 'error'); }
+    try { await loadRef(); await loadStudents(); S.loaded.clear(); S.marks.clear(); toast('Refreshed', 'success'); } catch (e) { toast(e.message, 'error'); }
     render();
   });
   window.addEventListener('beforeunload', (e) => { if (V.mine.dirty.size) { e.preventDefault(); e.returnValue = ''; } });
@@ -891,6 +909,7 @@ async function init() {
   try {
     await loadRef();
     await resolveMe();
+    await loadStudents();
   } catch (e) {
     console.error(e);
     banner.hidden = false; banner.textContent = 'Could not load data: ' + (e.message || e);

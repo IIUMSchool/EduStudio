@@ -487,6 +487,7 @@ function loadSavedTeacher() {
   try { saved = JSON.parse(localStorage.getItem(TEACHER_KEY) || sessionStorage.getItem(TEACHER_KEY) || 'null'); } catch (e) { saved = null; }
   UI.savedTeacher = saved && saved.code && saved.pass ? saved : null;
   if (UI.savedTeacher) UI.teacher = { code: UI.savedTeacher.code, pass: String(UI.savedTeacher.pass) };
+  syncTeacher();
 }
 
 /** Checks the remembered sign-in once; signs the teacher out only when the database says the passcode is wrong. */
@@ -497,6 +498,7 @@ async function verifyTeacher() {
   try {
     if (!(await checkTeacherLogin(saved.code, saved.pass))) {
       UI.teacher = null;
+      syncTeacher();
       try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignored */ }
       toast('Saved sign-in is no longer valid. Sign in again.', 'info');
       renderAuth();
@@ -508,6 +510,7 @@ async function verifyTeacher() {
 
 function logoutTeacher() {
   UI.teacher = null;
+  syncTeacher();
   saveTeacherLogin();
   try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignored */ }
   renderAuth();
@@ -539,6 +542,7 @@ function openTeacherLogin() {
           try { real = code ? await checkTeacherLogin(code, typed) : ''; } catch (e) { err.hidden = false; err.textContent = 'Could not reach the database.'; return false; }
           if (!real) { err.hidden = false; err.textContent = code ? 'Wrong passcode.' : 'Choose your code.'; return false; }
           UI.teacher = { code, pass: real };
+          syncTeacher();
           saveTeacherLogin($('#tl-keep', api.el).checked);
           logActivity('login', `${fullName(code)} signed in`);
           renderAuth();
@@ -571,6 +575,10 @@ function coordCan(perm, target) {
 }
 /** Teachers a coordinator can reach with a permission (their own code first). */
 const coordTeachers = (perm) => (UI.teacher ? uniq([UI.teacher.code, ...teachingStaff().map((s) => s.TeacherCode).filter((c) => coordCan(perm, c))]) : []);
+/** Student records are for signed-in staff only (update-v12.sql enforces it in the database). */
+const seesStudents = () => isAdmin() || !!UI.teacher;
+/** Tells the data layer who is signed in, so it can read or drop the student list. */
+function syncTeacher() { if (store.setTeacher) store.setTeacher(UI.teacher); }
 const roleLevel = () => (isAdmin() ? 'admin' : UI.teacher ? (coordRule(UI.teacher.code) ? 'coordinator' : 'teacher') : 'visitor');
 const departmentOf = (code) => departments().filter((d) => (d.members || []).includes(code)).map((d) => d.name).join(', ');
 
@@ -746,12 +754,12 @@ function endEdit(name) {
 
 /* ---------- tabs: who sees what ---------- */
 
-/** who: 'public' = everyone, 'teacher' = signed-in teacher (or admin), 'admin' = admin only.
+/** who: 'public' = everyone, 'signedin' = any signed-in teacher or staff member (or admin), 'teacher' = signed-in teacher (or admin), 'admin' = admin only.
     hideable = the admin can show or hide the tab for visitors and teachers in Settings. */
 const TAB_DEFS = [
   { id: 'home', label: 'Home', who: 'public' },
   { id: 'dashboard', label: 'Dashboard', who: 'admin' },
-  { id: 'students', label: 'Students', who: 'public', hideable: true },
+  { id: 'students', label: 'Students', who: 'signedin', hideable: true },
   { id: 'teachers', label: 'Teachers', who: 'public', hideable: true },
   { id: 'staff', label: 'Staff', who: 'public', hideable: true },
   { id: 'mysubjects', label: 'My subjects', who: 'teacher', hideable: true },
@@ -803,7 +811,7 @@ function tabAllowed(id) {
   if (isAdmin()) return true;
   if (t.who === 'admin') return false;
   if (t.who.startsWith('coord:') && !coordCan(t.who.slice(6))) return false;
-  if (t.who === 'teacher' && !UI.teacher) return false;
+  if ((t.who === 'teacher' || t.who === 'signedin') && !UI.teacher) return false;
   // office and support staff see the teaching tabs only when the admin switched them on in Access
   if (t.who === 'teacher' && isOtherStaff(UI.teacher.code) && !tabOnFor(UI.teacher.code).includes(id)) return false;
   if (t.who === 'homeroom' && !(UI.teacher && homeroomClassesOf(UI.teacher.code).length)) return false;
@@ -870,7 +878,7 @@ function showTab(name) {
   if (!VIEWS[name]) name = 'home';
   if (!tabAllowed(name)) {
     const t = tabDef(name);
-    if (t && (t.who === 'admin' || t.who === 'teacher' || t.who === 'homeroom' || t.who.startsWith('coord:'))) UI.pendingTab = name;
+    if (t && (t.who === 'admin' || t.who === 'teacher' || t.who === 'signedin' || t.who === 'homeroom' || t.who.startsWith('coord:'))) UI.pendingTab = name;
     name = 'home';
   }
   UI.tab = name;
@@ -1552,10 +1560,10 @@ function openTeacherDetail(code) {
   return openModal({
     title: `${staff.Name}${staff.Name !== code ? ` (${code})` : ''}`, wide: true,
     body: `
-      <p class="muted">${esc(staff.Role)}${hrClasses.length ? ' &middot; Homeroom ' + esc(hrClasses.join(', ')) : ''} &middot; ${w ? w.students.size : 0} unique students &middot; ${entries.length} subject/block units &middot; ${w ? w.classes.size : 0} classes</p>
+      <p class="muted">${esc(staff.Role)}${hrClasses.length ? ' &middot; Homeroom ' + esc(hrClasses.join(', ')) : ''} ${seesStudents() ? ` &middot; ${w ? w.students.size : 0} unique students` : ''} &middot; ${entries.length} subject/block units &middot; ${w ? w.classes.size : 0} classes</p>
       <h3>Subjects taught</h3>
-      <table class="data"><thead><tr><th>Subject / class or block</th><th class="num">Students</th><th></th></tr></thead><tbody>
-      ${entries.map(([, u], i) => `<tr><td>${esc(u.label)}</td><td class="num">${u.students.size}</td><td class="actions"><button type="button" class="btn btn-sm" data-unit="${i}">Name list</button></td></tr>`).join('') || '<tr><td colspan="3" class="empty">No teaching units.</td></tr>'}</tbody></table>
+      <table class="data"><thead><tr><th>Subject / class or block</th>${seesStudents() ? '<th class="num">Students</th><th></th>' : ''}</tr></thead><tbody>
+      ${entries.map(([, u], i) => `<tr><td>${esc(u.label)}</td>${seesStudents() ? `<td class="num">${u.students.size}</td><td class="actions"><button type="button" class="btn btn-sm" data-unit="${i}">Name list</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="3" class="empty">No teaching units.</td></tr>'}</tbody></table>
       ${examOn() ? `<h3>Exam invigilation</h3>
       <table class="data"><thead><tr><th>Date</th><th>Time</th><th>Exam</th><th>Venue</th></tr></thead><tbody>
       ${duties.map((e) => `<tr><td>${esc(fmtDate(e.Date))}</td><td>${esc(e.StartTime)}-${esc(e.EndTime)}</td><td>${esc(subjectName(e.SubjectID))} ${esc(e.PaperName)} (G${e.Grade})</td><td>${esc(examVenueText(e, c))}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No invigilation duties.</td></tr>'}</tbody></table>` : ''}`,
@@ -3459,13 +3467,13 @@ function teachersRefresh() {
   if ($('#tc-q') !== document.activeElement) $('#tc-q').value = f.q;
   $('#tc-sort').value = f.sort;
   $('#tc-summary').textContent = `${rows.length} teacher(s)`;
-  $('#tc-table').innerHTML = `<table class="data"><thead><tr><th>Code</th><th class="sticky-col">Name</th><th>Role</th><th>Department</th><th>Homeroom</th><th>Subjects</th><th class="num">Students</th><th class="num">Classes</th>${showInv ? '<th class="num">Invigilations</th>' : ''}</tr></thead><tbody>
+  $('#tc-table').innerHTML = `<table class="data"><thead><tr><th>Code</th><th class="sticky-col">Name</th><th>Role</th><th>Department</th><th>Homeroom</th><th>Subjects</th>${seesStudents() ? '<th class="num">Students</th>' : ''}<th class="num">Classes</th>${showInv ? '<th class="num">Invigilations</th>' : ''}</tr></thead><tbody>
     ${rows.map((r) => `<tr class="clickable" data-act="teacher" data-code="${esc(r.code)}" tabindex="0">
       <td><b>${esc(r.code)}</b></td><td class="sticky-col"><button type="button" class="name-link" data-act="teacher" data-code="${esc(r.code)}">${esc(r.name)}</button></td><td><small>${esc(r.role)}</small></td>
       <td><small>${esc(departmentOf(r.code))}</small></td>
       <td>${esc(r.hr.join(', '))}</td>
       <td class="wrap">${r.subjects.map((n) => `<span class="chip">${esc(n)}</span>`).join(' ') || '<span class="muted">none</span>'}</td>
-      <td class="num">${r.students}</td><td class="num">${r.classes}</td>${showInv ? `<td class="num">${r.inv}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${showInv ? 9 : 8}" class="empty">No teachers match.</td></tr>`}</tbody></table>`;
+      ${seesStudents() ? `<td class="num">${r.students}</td>` : ''}<td class="num">${r.classes}</td>${showInv ? `<td class="num">${r.inv}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${showInv ? 9 : 8}" class="empty">No teachers match.</td></tr>`}</tbody></table>`;
 }
 
 /* ---------- Staff (office and support staff: never mixed with the teachers) ---------- */
@@ -3742,6 +3750,8 @@ function examsBuild() {
 function examsRefresh() {
   const f = UI.f.exams;
   const c = ctx();
+  $('#ex-print-panel').hidden = !seesStudents();
+  $('#ex-venues-panel').hidden = !seesStudents();
   examPrintRefresh();
   const conf = conflicts().byExam;
 
@@ -3777,7 +3787,7 @@ function examsRefresh() {
   const q = f.q.trim().toLowerCase();
   const rows = S.exams.filter((e) => (!f.grade || String(e.Grade) === f.grade) && (!f.subject || e.SubjectID === f.subject) && (!f.date || e.Date === f.date) && (!f.venue || examUsesVenue(e, f.venue))
     && (!q || `${examLabel(e)} ${e.SubjectID} ${examVenueIds(e, c).join(' ')} ${examVenueNames(e)} ${(e.InvigilatorTeacherCodes || []).join(' ')}`.toLowerCase().includes(q))).sort(compareExams);
-  const errs = conflicts().all.filter((x) => x.severity === 'error').length;
+  const errs = !seesStudents() ? 0 : conflicts().all.filter((x) => x.severity === 'error').length;
   $('#ex-summary').innerHTML = `${rows.length} of ${S.exams.length} exam(s)${errs ? ` &middot; <span class="text-bad">${errs} conflict(s)</span>` : ''}`;
 
   if (!rows.length) { $('#ex-list').innerHTML = `<div class="empty panel">${S.exams.length ? 'No exams match the filters.' : 'No exams scheduled yet. Admins can use "+ Schedule exam".'}</div>`; return; }
@@ -3788,13 +3798,15 @@ function examsRefresh() {
     <section class="panel">
       <div class="panel-head"><h2>${d ? esc(fmtDate(d)) : 'No date set'}</h2><span class="panel-sub">${byDate[d].length} paper(s)</span></div>
       <div class="table-wrap"><table class="data">
-        <thead><tr><th>Time</th><th>Subject / Paper</th><th>Grade</th><th>Venue</th><th>Enrolled / Capacity</th><th>Invigilators</th><th>Checks</th><th></th></tr></thead>
+        <thead><tr><th>Time</th><th>Subject / Paper</th><th>Grade</th><th>Venue</th>${seesStudents() ? '<th>Enrolled / Capacity</th>' : ''}<th>Invigilators</th>${seesStudents() ? '<th>Checks</th><th></th>' : ''}</tr></thead>
         <tbody>${byDate[d].map((e) => examRow(e, c, conf[e.ExamID] || [])).join('')}</tbody>
       </table></div>
     </section>`).join('');
 }
 
 function examRow(e, c, issues) {
+  const full = seesStudents();   // visitors see the schedule only: no student numbers, lists or checks
+  if (!full) issues = [];
   const vi = examVenueInfo(e);
   const sm = examSeating(e, c);
   const n = (e.AssignedStudentIDs || []).length;
@@ -3816,14 +3828,14 @@ function examRow(e, c, issues) {
     <td class="nowrap">${timeRange(e)}</td>
     <td><b>${esc(examLabel(e))}</b>${e.Notes ? `<div class="muted small">${esc(e.Notes)}</div>` : ''}${detail ? `<ul class="warn-list">${detail}</ul>` : ''}</td>
     <td>${esc(e.Grade ?? '')}</td>
-    <td>${vi.ids.length ? vi.names.map((x) => `<div>${esc(x)}${vi.ids.length > 1 && e.VenueMode !== 'class' ? ` <small class="muted">${sm.count[vi.ids[vi.names.indexOf(x)]] || 0}</small>` : ''}</div>`).join('') : '<span class="muted">-</span>'}</td>
-    <td>${vi.ids.length && vi.seats && vi.known ? bar(n, vi.seats) : `${n} student(s)`}</td>
+    <td>${vi.ids.length ? vi.names.map((x) => `<div>${esc(x)}${full && vi.ids.length > 1 && e.VenueMode !== 'class' ? ` <small class="muted">${sm.count[vi.ids[vi.names.indexOf(x)]] || 0}</small>` : ''}</div>`).join('') : '<span class="muted">-</span>'}</td>
+    ${full ? `<td>${vi.ids.length && vi.seats && vi.known ? bar(n, vi.seats) : `${n} student(s)`}</td>` : ''}
     <td>${inv}</td>
-    <td>${checks}</td>
+    ${full ? `<td>${checks}</td>
     <td class="actions"><button class="btn btn-sm" data-act="seats" data-id="${esc(e.ExamID)}">Students</button>
       <span class="admin-only"><button class="btn btn-sm" data-act="edit" data-id="${esc(e.ExamID)}">Edit</button>
       <button class="btn btn-sm" data-act="dup" data-id="${esc(e.ExamID)}">Duplicate</button>
-      <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(e.ExamID)}">Delete</button></span></td>
+      <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(e.ExamID)}">Delete</button></span></td>` : ''}
   </tr>`;
 }
 
@@ -4844,9 +4856,9 @@ function teacherSheetHtml(code) {
   const w = workload()[code];
   const units = teacherUnits(code);
   const hr = homeroomClassesOf(code).map((x) => x.ClassID);
-  const teach = simpleTable(['Subject / group', 'Students', 'Venue'], units.map((u) => [esc(u.label), u.students, esc(u.venue)]), { emptyText: 'No teaching allocation recorded.' });
+  const teach = simpleTable(seesStudents() ? ['Subject / group', 'Students', 'Venue'] : ['Subject / group', 'Venue'], units.map((u) => (seesStudents() ? [esc(u.label), u.students, esc(u.venue)] : [esc(u.label), esc(u.venue)])), { emptyText: 'No teaching allocation recorded.' });
   return `<section class="sheet">${sheetHead(`${st.Name} (${code})`, `${st.Role}${hr.length ? ' - Homeroom ' + hr.join(', ') : ''}`)}
-    <p class="sheet-meta">${w ? w.students.size : 0} unique students &middot; ${units.length} subject/block units &middot; ${w ? w.classes.size : 0} classes</p>
+    <p class="sheet-meta">${seesStudents() ? `${w ? w.students.size : 0} unique students &middot; ` : ''}${units.length} subject/block units &middot; ${w ? w.classes.size : 0} classes</p>
     <h2>Teaching allocation</h2>${teach}</section>`;
 }
 
