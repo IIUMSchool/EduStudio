@@ -1,0 +1,24 @@
+name: Keep Supabase Project Alive
+
+on:
+  schedule:
+    # Twice a week (Monday and Thursday at 02:00 UTC) so a Free project is not paused for inactivity
+    - cron: '0 2 * * 1,4'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST endpoint
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in repository secrets."
+            exit 1
+          fi
+          curl -fsS "${SUPABASE_URL%/}/rest/v1/settings?select=id&limit=1" \
+            -H "apikey: $SUPABASE_PUBLISHABLE_KEY"
+          echo "Supabase ping succeeded."
