@@ -4,7 +4,7 @@
    Connection values: supabase-config.js.  Database access: data-layer.js.
    ===================================================================== */
 
-import { IS_CONFIGURED, LOAD_ERROR } from './supabase-config.js';
+import { IS_CONFIGURED, LOAD_ERROR, MS_PASS, AUTH_ERROR } from './supabase-config.js';
 import { makeSupabaseStore } from './data-layer.js';
 
 import {
@@ -518,13 +518,98 @@ function logoutTeacher() {
   refreshView(UI.tab);
 }
 
+const MS_LOGO = '<svg viewBox="0 0 21 21" width="16" height="16" aria-hidden="true"><path fill="#f25022" d="M0 0h10v10H0z"/><path fill="#7fba00" d="M11 0h10v10H11z"/><path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/></svg>';
+
+/** Goes to the Microsoft sign-in page. The person comes back here signed in (see initAuth). */
+async function signInMicrosoft() {
+  try {
+    const { error } = await store.signInMicrosoft();
+    if (error) throw error;
+  } catch (e) {
+    console.error(e);
+    toast('Microsoft sign-in failed: ' + ((e && e.message) || e), 'error', 10000);
+  }
+}
+
+/** Signs a teacher in with their linked Microsoft account. */
+function enterMicrosoft(code) {
+  const fresh = !(UI.teacher && UI.teacher.code === code && UI.teacher.pass === MS_PASS);
+  UI.savedTeacher = null;
+  UI.teacher = { code, pass: MS_PASS };
+  syncTeacher();
+  saveTeacherLogin(true);
+  if (fresh) { logActivity('login', `${code} signed in with Microsoft`); toast(`Signed in: ${fullName(code)}`, 'success'); }
+}
+
+/** First Microsoft sign-in: ask once which teacher this is. */
+function openMicrosoftLink(email) {
+  const staff = [...S.staff].filter((s) => s.TeacherCode).sort(byCode);
+  let linked = false;
+  return openModal({
+    title: 'One more step, only this once',
+    body: `<p>You signed in as <b>${esc(email)}</b>. Choose your code and type your TeacherID to connect this account. Next time, the Microsoft button is enough.</p>
+      <div class="form-grid">
+        <div><label class="lbl" for="ml-code">Teacher code</label><select id="ml-code" class="cell-input"><option value="">Choose</option>${options(staff.map((s) => ({ value: s.TeacherCode, label: s.TeacherCode })), '')}</select></div>
+        <div><label class="lbl" for="ml-pass">TeacherID</label><input id="ml-pass" class="cell-input" type="password" autocomplete="off"></div>
+      </div>
+      <p class="text-bad small" id="ml-err" hidden></p>`,
+    footer: [
+      { label: 'Cancel' },
+      {
+        label: 'Connect', kind: 'primary',
+        onClick: async (api) => {
+          const err = $('#ml-err', api.el);
+          const code = $('#ml-code', api.el).value, pass = $('#ml-pass', api.el).value.trim();
+          if (!code || !pass) { err.hidden = false; err.textContent = 'Choose your code and type your TeacherID.'; return false; }
+          try {
+            enterMicrosoft(await store.linkMicrosoft(code, pass));
+            linked = true;
+          } catch (e) { err.hidden = false; err.textContent = (e && e.message) || 'Could not connect the account.'; return false; }
+          renderAuth();
+          UI.built.forEach((v) => UI.stale.add(v));
+          refreshView(UI.tab);
+          return true;
+        }
+      }
+    ],
+    onClose: () => { if (!linked) store.signOut(); }
+  });
+}
+
+/** Admin: the Microsoft accounts that teachers have connected, with a way to remove a wrong one. */
+async function openMicrosoftList() {
+  requireAdmin();
+  let list;
+  try { list = await store.msList(); } catch (e) { toast('Could not read the list. Run update-v13.sql once in Supabase.', 'error', 7000); return; }
+  const html = () => (list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Code</th><th>Name</th><th>Microsoft account</th><th></th></tr></thead><tbody>${list.map((r) => `<tr><td><b>${esc(r.code)}</b></td><td>${esc(fullName(r.code))}</td><td>${esc(r.email)}</td><td class="actions"><button type="button" class="btn btn-sm btn-danger-ghost" data-msdel="${esc(r.code)}">Remove</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nobody has connected a Microsoft account yet.</p>');
+  openModal({
+    title: 'Microsoft accounts', wide: true,
+    body: `<p class="muted small">Teachers connect their own account the first time they sign in with Microsoft. Remove a wrong one here; the teacher can then connect again.</p><div id="ms-rows">${html()}</div>`,
+    footer: [{ label: 'Close' }],
+    onOpen: (api) => {
+      api.el.addEventListener('click', async (ev) => {
+        const b = ev.target.closest('[data-msdel]');
+        if (!b) return;
+        b.disabled = true;
+        try {
+          await store.msRemove(b.dataset.msdel);
+          list = list.filter((r) => r.code !== b.dataset.msdel);
+          $('#ms-rows', api.el).innerHTML = html();
+          toast('Removed.', 'success', 1800);
+        } catch (e) { b.disabled = false; toast('Could not remove it.', 'error'); }
+      });
+    }
+  });
+}
+
 function openTeacherLogin() {
   const staff = [...S.staff].filter((s) => isTeachingRole(s.Role)).sort(byCode);
   const others = [...S.staff].filter((s) => !isTeachingRole(s.Role) && s.TeacherCode).sort(byCode);
   const choice = (s) => ({ value: s.TeacherCode, label: s.TeacherCode });
   return openModal({
     title: 'Teacher and staff sign in',
-    body: `<div class="form-grid">
+    body: `${store.signInMicrosoft ? `<div class="btn-row"><button type="button" class="btn" id="tl-ms">${MS_LOGO} Sign in with Microsoft</button></div>
+      <p class="muted small">Or use your code and passcode:</p>` : ''}<div class="form-grid">
         <div><label class="lbl" for="tl-code">Teacher code</label><select id="tl-code" class="cell-input"><option value="">Choose</option>${options(staff.map(choice), '')}${others.length ? `<optgroup label="Other staff">${options(others.map(choice), '')}</optgroup>` : ''}</select></div>
         <div><label class="lbl" for="tl-pass">Passcode</label><input id="tl-pass" class="cell-input" type="password" autocomplete="off" autocapitalize="characters" placeholder="Teacher ID"></div>
         <label class="check full"><input type="checkbox" id="tl-keep" checked> Keep me signed in</label>
@@ -554,6 +639,8 @@ function openTeacherLogin() {
       }
     ],
     onOpen: (api) => {
+      const ms = $('#tl-ms', api.el);
+      if (ms) ms.addEventListener('click', signInMicrosoft);
       $('#tl-pass', api.el).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $$('.modal-foot .btn-primary', api.el)[0].click(); } });
     }
   });
@@ -1022,6 +1109,13 @@ function renderAuth() {
   document.dispatchEvent(new CustomEvent('iism-auth'));
 }
 
+/** The link window needs the list of teacher codes, which may still be loading. */
+function openMicrosoftLinkWhenReady(email, tries = 40) {
+  if (!UI.user) return;
+  if (S.staff.length || !tries) { openMicrosoftLink(email); return; }
+  setTimeout(() => openMicrosoftLinkWhenReady(email, tries - 1), 250);
+}
+
 function initAuth() {
   $('#btn-signin').addEventListener('click', async () => {
     if (store.mode === 'memory') {
@@ -1052,11 +1146,21 @@ function initAuth() {
     await store.signOut();
   });
   if (store.mode === 'memory') { renderAuth(); return; }
-  store.onAuth((user, admin) => {
+  if (AUTH_ERROR) {
+    toast('Sign-in did not work: ' + AUTH_ERROR, 'error', 15000);
+    history.replaceState(null, '', location.pathname);
+  }
+  store.onAuth((user, admin, ms) => {
     UI.user = user;
     UI.admin = admin;
+    if (!user && navigator.onLine && UI.teacher && UI.teacher.pass === MS_PASS) logoutTeacher();   // the Microsoft session has ended
+    if (ms && ms.code) enterMicrosoft(ms.code);
     renderAuth();
-    if (user && !admin) toast(`${user.email} is not the admin account. View only.`, 'info', 6000);
+    if (ms && !ms.code) {
+      if (ms.failed) toast(ms.missing ? 'Microsoft sign-in is not set up in the database yet. The admin needs to run update-v13.sql.' : 'Could not check your Microsoft account. Please try again.', 'error', 9000);
+      else openMicrosoftLinkWhenReady(ms.email);
+    }
+    if (user && !admin && !ms) toast(`${user.email} is not the admin account. View only.`, 'info', 6000);
     if (admin) toast('Signed in as admin.', 'success');
     UI.built.forEach((v) => UI.stale.add(v));
     refreshView(UI.tab);
@@ -6279,7 +6383,7 @@ const FEATURE_API = {
   docId, entryLabel, TT_DAYS, TT_PERIOD_NUMBERS, periodInfo, slotsOfTeacher, assignmentStudents, teachingStaff, homeroomClassesOf,
   coordCan, coordTeachers, coordRule, roleLevel, departments, departmentOf, subjectColor, textOn, confirmDialog,
   appSettings, isLocked, lockedNow, lockNoteHtml, LOCK_TEXT, openThemePicker, setSidebar, sidebarOpen, tabAllowed, tabLabel, renderTabs, openTeacherLogin,
-  blockWho, blockLabel, blockChoices, soleBlock, subjectOfferedIn,
+  blockWho, blockLabel, blockChoices, soleBlock, subjectOfferedIn, openMicrosoftList,
   venueLabel: (id) => { const v = allVenues().find((x) => x.VenueID === id); return v ? v.Name : (id || ''); }
 };
 installFeatures(FEATURE_API);

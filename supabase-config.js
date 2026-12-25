@@ -15,6 +15,15 @@ export const ADMIN_EMAIL = 'ahmadthesecretary@gmail.com';
 
 export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
 
+/** Stands in for the passcode of a teacher who signed in with Microsoft (the database checks the real sign-in). */
+export const MS_PASS = '@microsoft';
+
+/** The reason when Google or Microsoft sends the person back with an error (read before the address is cleaned). */
+export const AUTH_ERROR = (() => {
+  const q = new URLSearchParams(location.search), h = new URLSearchParams(location.hash.slice(1));
+  return q.get('error_description') || h.get('error_description') || '';
+})();
+
 const filled = !!SUPABASE_URL && !SUPABASE_URL.includes('YOUR-PROJECT-REF') &&
   !!SUPABASE_PUBLISHABLE_KEY && !SUPABASE_PUBLISHABLE_KEY.includes('YOUR-SUPABASE');
 

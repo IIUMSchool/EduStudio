@@ -24,6 +24,7 @@ Follow `SETUP-GUIDE.md`. In short: create a project, run `schema.sql`, enable Go
 
 - Visitors: view teachers, calendar and the exam schedule. Student records need a sign-in (run `update-v12.sql` once).
 - Teachers: sign in with teacher code and TeacherID. They manage their own subjects, timetable, attendance and enrolments. TeacherIDs and birth dates are not publicly readable.
+- Teachers can also use "Sign in with Microsoft" (run `update-v13.sql` once; the Azure provider must be on in Supabase). The first time, they connect the account with their code and TeacherID. The admin sees and removes connections in Access > Microsoft accounts.
 - Admin: Google sign-in with the email in `schema.sql` and `supabase-config.js`. Full editing, import, backup and activity log.
 
 ## Notes

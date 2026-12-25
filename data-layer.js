@@ -542,8 +542,22 @@ export function makeSupabaseStore() {
     signInGoogle() {
       return supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
     },
+    signInMicrosoft() {
+      return supabase.auth.signInWithOAuth({ provider: 'azure', options: { scopes: 'email', redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
+    },
+    /** First Microsoft sign-in: links the account to a teacher code, checked with the TeacherID. Returns the code. */
+    linkMicrosoft(code, pass) { return rpc('staff_microsoft_link', { p_code: code, p_pass: pass }); },
+    async msList() {
+      const { data, error } = await supabase.from('staff_logins').select('*').order('teacher_code');
+      if (error) throw wrapErr(error);
+      return data.map((r) => ({ code: r.teacher_code, email: r.email, at: r.linked_at }));
+    },
+    async msRemove(code) {
+      const { error } = await supabase.from('staff_logins').delete().eq('teacher_code', code);
+      if (error) throw wrapErr(error);
+    },
     signOut() { return supabase.auth.signOut(); },
-    /** cb(user | null, isAdmin) */
+    /** cb(user | null, isAdmin, ms) - ms: null, or { email, code } after a Microsoft sign-in (code is empty until linked; missing: the database part is not there yet) */
     onAuth(cb) {
       let last = null;
       supabase.auth.onAuthStateChange((event, session) => {
@@ -554,8 +568,14 @@ export function makeSupabaseStore() {
           last = key;
           let isAdmin = false;
           if (user) { const { data } = await supabase.rpc('is_admin'); isAdmin = data === true; }
+          let ms = null;
+          if (user && !isAdmin && ((user.app_metadata && user.app_metadata.providers) || []).includes('azure')) {
+            const { data, error } = await supabase.rpc('staff_microsoft_me');
+            if (error) ms = { email: '', code: '', missing: error.code === 'PGRST202', failed: true };
+            else if (data && data.email) ms = { email: data.email, code: data.code || '' };
+          }
           store.setAdmin(isAdmin);
-          cb(user, isAdmin);
+          cb(user, isAdmin, ms);
         }, 0);
       });
     }

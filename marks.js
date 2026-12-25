@@ -1,7 +1,7 @@
 /* IISM Marks - side app. Same database and same sign-in as the Edu Studio.
    Teachers key in raw marks for their own class/group only; everyone signed in can analyse and compare.
    Marks are private: the public cannot read them (see marks-schema.sql). */
-import { supabase, IS_CONFIGURED, LOAD_ERROR } from './supabase-config.js';
+import { supabase, IS_CONFIGURED, LOAD_ERROR, MS_PASS, AUTH_ERROR } from './supabase-config.js';
 import { normaliseConfig, pct, gradeFor, mean, subjectResult, stats, distribution, rankMap, fmt, parseCell } from './marks-engine.js';
 import { barChart, groupedBar, lineChart, compareBars, downloadSvgAsPng, PALETTE } from './marks-charts.js';
 
@@ -205,12 +205,21 @@ function loadSavedTeacher() {
   return saved && saved.code && saved.pass ? { code: saved.code, pass: String(saved.pass) } : null;
 }
 async function resolveMe() {
-  S.me = null;
+  S.me = null; S.msNote = '';
   try {
     const { data } = await supabase.auth.getSession();
     if (data && data.session) {
       const { data: ok } = await supabase.rpc('is_admin');
       if (ok === true) { S.me = { role: 'admin', email: data.session.user.email }; return; }
+      if (((data.session.user.app_metadata || {}).providers || []).includes('azure')) {
+        const { data: ms, error } = await supabase.rpc('staff_microsoft_me');
+        if (!error && ms && ms.code) {
+          S.me = { role: 'teacher', code: ms.code, pass: MS_PASS };
+          try { localStorage.setItem(TEACHER_KEY, JSON.stringify({ code: ms.code, pass: MS_PASS, at: Date.now() })); } catch (e) { /* storage blocked */ }
+          return;
+        }
+        S.msNote = error ? 'Could not check your Microsoft account. Please try again.' : 'Open Edu Studio first and connect your Microsoft account there. You only do this once.';
+      }
     }
   } catch (e) { /* ignore */ }
   const t = loadSavedTeacher();
@@ -234,7 +243,8 @@ function openTeacherLogin() {
   const staff = S.staff.filter((s) => TEACHING_ROLES.includes((s.role || '').toUpperCase())).sort((a, b) => a.teacher_code.localeCompare(b.teacher_code));
   openModal({
     title: 'Teacher sign in',
-    body: `<div class="form-grid">
+    body: `<div class="btn-row"><button type="button" class="btn" data-act="ms-login"><svg viewBox="0 0 21 21" width="16" height="16" aria-hidden="true"><path fill="#f25022" d="M0 0h10v10H0z"/><path fill="#7fba00" d="M11 0h10v10H11z"/><path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/></svg> Sign in with Microsoft</button></div>
+      <p class="muted small">Or use your code and passcode:</p><div class="form-grid">
       <div><label class="lbl" for="tl-code">Teacher code</label><select id="tl-code" class="cell-input">${opts(staff.map((s) => s.teacher_code), '', '- choose -')}</select></div>
       <div><label class="lbl" for="tl-pass">Passcode</label><input id="tl-pass" class="cell-input" type="password" autocomplete="off" autocapitalize="characters" placeholder="Teacher ID"></div>
       <label class="check full"><input type="checkbox" id="tl-keep" checked> Keep me signed in</label></div>`,
@@ -257,7 +267,7 @@ function openTeacherLogin() {
 }
 async function signOut() {
   try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignore */ }
-  const wasAdmin = isAdmin();
+  const wasAdmin = isAdmin() || !!(S.me && S.me.pass === MS_PASS);
   S.me = null; S.students = []; S.stuById = new Map(); S.marks.clear(); S.loaded.clear(); V.mine.open = null; V.mine.dirty.clear();
   if (wasAdmin) { try { await supabase.auth.signOut(); } catch (e) { /* ignore */ } }
   renderAuth(); buildTabs(); render();
@@ -801,6 +811,7 @@ function openThemePicker() {
 const ACTIONS = {
   'teacher-login': () => openTeacherLogin(),
   'admin-login': () => adminLogin(),
+  'ms-login': () => microsoftLogin(),
   open: (b) => { V.mine.open = b.dataset.id; V.mine.term = ''; V.mine.dirty.clear(); render(); },
   back: () => { if (V.mine.dirty.size && !confirm('You have unsaved marks. Leave without saving?')) return; V.mine.open = null; V.mine.dirty.clear(); render(); },
   'add-assess': () => assessmentDialog(null),
@@ -822,6 +833,10 @@ const ACTIONS = {
     try { await rpc('marks_delete_assessment', { p_id: a.id }); S.assess = S.assess.filter((x) => x.id !== a.id); S.marks.delete(a.id); render(); } catch (e) { toast(e.message, 'error'); }
   }
 };
+async function microsoftLogin() {
+  const { error } = await supabase.auth.signInWithOAuth({ provider: 'azure', options: { scopes: 'email', redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
+  if (error) throw error;
+}
 async function adminLogin() {
   try {
     const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
@@ -916,6 +931,8 @@ async function init() {
   }
   S.ready = true;
   renderAuth(); buildTabs(); render();
+  if (S.msNote) toast(S.msNote, 'error', 12000);
+  if (AUTH_ERROR) { toast('Sign-in did not work: ' + AUTH_ERROR, 'error', 15000); history.replaceState(null, '', location.pathname); }
   supabase.auth.onAuthStateChange(async (event) => {
     if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
       const before = S.me && S.me.role;

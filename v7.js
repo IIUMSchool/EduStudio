@@ -949,6 +949,7 @@ export function installV7(api) {
         Object.entries(d.TabOn || {}).forEach(([k, v]) => { const l = uniq(v || []); if (l.length) on[k] = l; });
         try { await saveDoc('settings', 'access', { Departments: deps, Coordinators: clean, TabOff: off, TabOn: on }); AC.dirty = false; toast('Access saved.', 'success'); logActivity('access.save', `${deps.length} departments, ${Object.keys(clean).length} coordinators`); accessRefresh(); } catch (e) { /* reported */ }
       },
+      'ms-list': () => api.openMicrosoftList(),
       discard: () => { AC.dirty = false; accessRefresh(); }
     });
     root.addEventListener('input', (e) => {
@@ -997,6 +998,7 @@ export function installV7(api) {
       <div class="rl-chips">${(c.Teachers || []).map((t) => `<span class="rl-chip"><b>${esc(t)}</b> ${esc(staffName(t))}<button type="button" class="rl-x" data-act="tea-del" data-code="${esc(k)}" data-t="${esc(t)}" aria-label="Remove ${esc(t)}">&times;</button></span>`).join('') || '<span class="muted small">None.</span>'}</div>
       <div class="toolbar"><select class="cell-input grow" data-teasel="${esc(k)}" aria-label="Teacher to add">${options(teacherOptions(c.Teachers || []), '', { blank: 'Choose a teacher' })}</select><button type="button" class="btn btn-sm" data-act="tea-add" data-code="${esc(k)}">Add</button></div></div>`).join('');
     root.innerHTML = `
+      <div class="toolbar"><button type="button" class="btn" data-act="ms-list">Microsoft accounts</button></div>
       <div class="panel"><h2>Who can open what</h2>
         <p class="muted small">Tick the tabs each teacher can open after signing in. Relief and Sports &amp; COCU also let them edit, for themselves and the departments or teachers you add below. An unticked tab is taken off that teacher's menu. It hides the page for them. It does not lock the school lists, which stay open to visitors. To stop edits for everyone, use Lock changes in Settings.</p>
         ${accessMatrixHtml(d)}</div>
