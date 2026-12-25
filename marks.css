@@ -1,5 +1,5 @@
 /* Edu Studio Marks - extra styles (the rest comes from style.css) */
-.mk-wrap { overflow: auto; max-height: 72vh; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+.mk-wrap { overflow: auto; max-height: 72vh; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
 .mk-wrap table.data th { z-index: 2; }
 table.mk td, table.mk th { padding: 4px 6px; }
 table.mk th.mk-ah { min-width: 84px; text-align: center; white-space: normal; }
@@ -8,8 +8,8 @@ table.mk th.mk-ah button { border: 0; background: none; cursor: pointer; font-we
 table.mk th.mk-ah button:hover { text-decoration: underline; }
 table.mk td.mk-c { padding: 2px; text-align: center; }
 .mk-in { width: 66px; text-align: center; border: 1px solid transparent; background: transparent; border-radius: 5px; padding: 5px 2px; font-variant-numeric: tabular-nums; }
-.mk-in:hover { border-color: var(--line); background: #fff; }
-.mk-in:focus { outline: 2px solid var(--teal-600); background: #fff; border-color: var(--teal-600); }
+.mk-in:hover { border-color: var(--teal-600); }
+.mk-in:focus { outline: 2px solid var(--teal-600); border-color: var(--teal-600); }
 .mk-in[readonly] { color: var(--ink); cursor: default; }
 .mk-in.dirty { background: var(--gold-100); border-color: var(--gold-500); }
 .mk-in.bad { background: var(--bad-bg); border-color: var(--bad); color: var(--bad); }
@@ -17,7 +17,7 @@ table.mk tfoot td { background: var(--teal-50); font-weight: 600; font-size: .82
 table.mk tfoot td:first-child, table.mk tfoot td:nth-child(2) { text-align: left; }
 .mk-fin { font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
 .mk-low { color: var(--bad); }
-.g-chip { display: inline-block; min-width: 26px; text-align: center; padding: 0 6px; border-radius: 5px; background: var(--teal-100); color: var(--teal-900); font-weight: 700; font-size: .8rem; }
+.g-chip { display: inline-block; min-width: 26px; text-align: center; padding: 1px 7px; border-radius: 6px; background: var(--teal-100); color: var(--teal-900); font-weight: 700; font-size: .8rem; }
 .g-chip.fail { background: var(--bad-bg); color: var(--bad); }
 .mk-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
 .mk-chart { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; background: #fff; }
@@ -115,3 +115,5 @@ a.btn { text-decoration: none; }
   .topbar .mode-btn { position: absolute; top: calc(6px + env(safe-area-inset-top)); right: 8px; }
   .st-table .st-w, .st-table .sb-g, .st-table .sb-m { width: 62px; }
 }
+nav.tabs .sem-pick { width: auto; margin: 7px 0 7px auto; flex: none; }
+.mk-past { background: var(--info-bg); color: var(--info); border-radius: var(--radius); padding: 8px 12px; margin: 0 0 12px; font-size: .9rem; }

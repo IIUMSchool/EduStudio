@@ -11,6 +11,7 @@ Vanilla HTML, CSS and JavaScript app for GitHub Pages. Data lives in Supabase (P
 | `update-vNN.sql` | Database changes for the project already in use, run once each, in order |
 | `data-layer.js` | Reads, writes, caching and sign-in |
 | `app.js`, `features.js`, `v7.js`, `v8.js` | Interface, timetable, calendar, activity log; attendance, relief and access; COCU, messages and tour |
+| `school-year.js`, `look.js` | Semesters, leavers and replacing a teacher; each person's own colours and font |
 | `student.html`, `student.js` | Student page |
 | `rules-engine.js`, `importer.js` | Curriculum rules, CSV/Excel import |
 | `marks.html`, `marks.js`, `marks-engine.js`, `marks-charts.js`, `marks.css` | Marks side app (opens at `marks.html`, same database and sign-in) |
@@ -26,6 +27,9 @@ Follow `SETUP-GUIDE.md`. In short: create a project, run `schema.sql`, enable Go
 - Visitors: view teachers, calendar and the exam schedule. Student records need a sign-in (run `update-v12.sql` once).
 - Students: `student.html`, with their student ID. They see only their own timetable, subjects and exams, never marks or attendance (run `update-v14.sql` once). The admin opens or closes it in Settings.
 - Teachers and staff: Microsoft sign-in only (run `update-v16.sql` once; the Azure provider must be on in Supabase). The admin connects school emails in Access > Microsoft accounts, or a person whose email is on the list connects once with their code and TeacherID. They manage their own subjects, timetable, attendance and enrolments. TeacherIDs and birth dates are not publicly readable.
+- Semesters, leavers and replacements (run `update-v17.sql` once): admin tab School year. Starting a semester keeps a copy of the old one, which can be opened for reading. Students who leave or graduate and teachers who leave are hidden, never deleted. Replace a teacher moves the subjects, timetable, attendance and assessments to the new teacher.
+- Look: white by default. Customise is personal: the choices are saved with the person who made them (`look.js`) and only they can read them.
+- Excel: Import has a template to download, empty or with today's data, and shows every change before saving (`importer.js`).
 - Admin: Google sign-in with the email in `schema.sql` and `supabase-config.js`. Full editing, import, backup and activity log.
 
 ## Notes

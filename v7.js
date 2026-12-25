@@ -575,12 +575,16 @@ export function installV7(api) {
     cols.forEach((k) => { perDay[k.d] = (perDay[k.d] || 0) + 1; });
     cols.forEach((k) => { const d = parseIso(k.d); k.n = d.getDate(); k.w = DOW3[d.getDay()]; k.multi = perDay[k.d] > 1 && k.p > 0; });
     const grid = {};
+    // somebody who has marks here but is no longer in this class or subject keeps their row
+    const listed = new Set(students.map((s) => s.StudentID));
+    uniq(rows.map((r) => r.i)).filter((id) => !listed.has(id)).forEach((id) => { const s = c.studentById[id] || S.leavers.find((x) => x.StudentID === id); if (s) students.push(s); });
     rows.forEach((r) => { (grid[r.i] ||= {})[`${String(r.d).slice(0, 10)}|${Number(r.p)}`] = normSt(r.st); });
     const g = (s) => { const x = String(s.Gender || '').trim().toUpperCase().slice(0, 1); return x === 'M' ? 0 : x === 'F' ? 1 : 2; };
     students.sort((x, y2) => g(x) - g(y2) || natCompare(x.Name, y2.Name));
     const cell = (sid, k) => { const v = (grid[sid] || {})[`${k.d}|${k.p}`]; return v === 'P' ? '/' : (v === 'A' ? 'A' : ''); };
     const absent = (sid) => cols.reduce((n, k) => { const v = (grid[sid] || {})[`${k.d}|${k.p}`]; return n + (v === 'A' ? 1 : 0); }, 0);
-    const semester = m >= 7 ? `SEMESTER 1 ${y}-${y + 1}` : `SEMESTER 2 ${y - 1}-${y}`;
+    const named = api.semesterNameOn && api.semesterNameOn(first.slice(0, 8) + '15');
+    const semester = named ? named.toUpperCase() : m >= 7 ? `SEMESTER 1 ${y}-${y + 1}` : `SEMESTER 2 ${y - 1}-${y}`;
     return { students, cols, cell, absent, subjectText, gradeText, teacherName: fullName(teacherCode) || teacherCode, month: MONTHS[m - 1], monthTitle: `${MONTHS[m - 1]} ${y}`, semester, isHr, session };
   }
 
@@ -665,6 +669,12 @@ export function installV7(api) {
   }
 
   VIEWS.attendance = { build: attBuild, refresh: attRefresh };
+  /* opening a past semester jumps to its last day; coming back jumps to today */
+  document.addEventListener('iism-semester', (e) => {
+    const end = e.detail && e.detail.to;
+    V.date = end || localToday(); V.month = V.date.slice(0, 7); V.day = null; V.mData = null; V.mLesson = ''; V.who = null; V.mWho = null;
+    if (UI.tab === 'attendance' && $('#att-take')) attRefresh();
+  });
 
   /* =====================================================================
      Relief (cover) planner
@@ -673,6 +683,8 @@ export function installV7(api) {
   const R = { date: localToday(), absent: [], notes: {}, month: localToday().slice(0, 7) };
   const reliefId = (date, p, abs) => docId(`${date}_${p}_${abs}`);
   const reliefCan = () => isAdmin() || (UI.teacher && coordCan('Relief'));
+  /** Relief records of the semester on screen. */
+  const semRelief = () => { const x = api.semesterShown ? api.semesterShown() : {}; return S.relief.filter((r) => (!x.from || r.Date >= x.from) && (!x.to || r.Date <= x.to)); };
   const reliefScope = () => (isAdmin() ? teachingStaff().map((s) => s.TeacherCode) : coordTeachers('Relief')).sort(natCompare);
 
   function lessonNumbers(day) { return TT_PERIOD_NUMBERS.filter((n) => n >= 1 && periodInfo(day, n).kind === 'lesson'); }
@@ -709,7 +721,7 @@ export function installV7(api) {
       if (load.busy.has(n)) return null;
       if (S.relief.some((r) => r.Date === date && Number(r.Period) === n && r.ReliefCode === k && r._id !== currentId)) return null;
       const nb = neighbours(day, n, load);
-      const mine = S.relief.filter((r) => r.ReliefCode === k);
+      const mine = semRelief().filter((r) => r.ReliefCode === k);
       return {
         code: k, load, nb, workload: load.lessons + load.reliefToday,
         month: mine.filter((r) => String(r.Date).slice(0, 7) === monthKey).length, total: mine.length
@@ -857,13 +869,13 @@ export function installV7(api) {
     const month = R.month;
     const recs = S.relief.filter((r) => String(r.Date).slice(0, 7) === month).sort((x, y) => (x.Date < y.Date ? 1 : x.Date > y.Date ? -1 : Number(y.Period) - Number(x.Period)));
     const by = {};
-    S.relief.forEach((r) => { const o = (by[r.ReliefCode] ||= { m: 0, t: 0 }); o.t++; if (String(r.Date).slice(0, 7) === month) o.m++; });
+    semRelief().forEach((r) => { const o = (by[r.ReliefCode] ||= { m: 0, t: 0 }); o.t++; if (String(r.Date).slice(0, 7) === month) o.m++; });
     const sum = Object.entries(by).sort((x, y) => y[1].m - x[1].m || y[1].t - x[1].t || natCompare(x[0], y[0]))
       .map(([k, o]) => `<tr><td><b>${esc(k)}</b> <small class="muted">${esc(staffName(k))}</small></td><td class="num">${o.m}</td><td class="num">${o.t}</td></tr>`).join('');
     const list = recs.map((r) => `<tr><td>${esc(fmtLong(r.Date))}</td><td class="num">P${esc(r.Period)}</td><td>${esc(r.AbsentCode)}</td><td><b>${esc(r.ReliefCode)}</b></td>
       <td class="wrap">${esc(uniq((r.Entries || []).map((e) => entryLabel(e))).join(', '))}</td><td>${esc(r.By || '')}</td><td><button type="button" class="btn btn-sm btn-danger-ghost" data-act="delrec" data-id="${esc(r._id)}">Delete</button></td></tr>`).join('');
     return `<div class="panel"><div class="toolbar"><h2>Relief given</h2><span class="spacer"></span><label class="lbl" for="rl-month">Month</label><input type="month" id="rl-month" class="cell-input" value="${esc(month)}"></div>
-      <div class="table-wrap tbl-scroll"><table class="data"><thead><tr><th class="sticky-col">Teacher</th><th class="num">This month</th><th class="num">All time</th></tr></thead><tbody>${sum || '<tr><td colspan="3" class="empty">No relief recorded yet.</td></tr>'}</tbody></table></div>
+      <div class="table-wrap tbl-scroll"><table class="data"><thead><tr><th class="sticky-col">Teacher</th><th class="num">This month</th><th class="num">This semester</th></tr></thead><tbody>${sum || '<tr><td colspan="3" class="empty">No relief recorded yet.</td></tr>'}</tbody></table></div>
       <h3>Records in ${esc(MONTHS[Number(month.slice(5, 7)) - 1] || '')} ${esc(month.slice(0, 4))}</h3>
       <div class="table-wrap tbl-scroll"><table class="data"><thead><tr><th>Date</th><th class="num">Period</th><th>Absent</th><th>Relief</th><th>Lesson</th><th>By</th><th></th></tr></thead><tbody>${list || '<tr><td colspan="7" class="empty">No relief this month.</td></tr>'}</tbody></table></div></div>`;
   }

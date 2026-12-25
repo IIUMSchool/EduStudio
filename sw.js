@@ -5,9 +5,9 @@
    - Database and sign-in traffic is never touched here; data-layer.js keeps its own offline copy.
    Bump CACHE_VERSION if you ever need to force every device to drop its old copy. */
 
-const CACHE_VERSION = 'iism-sb-19';
+const CACHE_VERSION = 'iism-sb-20';
 const SHELL = [
-  './', './index.html', './style.css', './app.js', './theme.js', './rules-engine.js', './importer.js', './features.js', './v7.js', './v8.js',
+  './', './index.html', './style.css', './app.js', './theme.js', './rules-engine.js', './importer.js', './features.js', './v7.js', './v8.js', './school-year.js', './look.js',
   './supabase-config.js', './data-layer.js', './student.html', './student.js', './marks.html', './marks.js', './marks-engine.js', './marks-charts.js', './marks.css', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './apple-touch-icon.png'
 ];

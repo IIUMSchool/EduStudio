@@ -15,16 +15,18 @@ import {
   buildContext, teachersFor, computeWorkload, studentsInList,
   toMin, matchStudentsForExam, findExamConflicts, conflictsForDraft,
   examsForStudent, examsForInvigilator, compareExams, fmtDate, fmtBirth,
-  toCsv, papersFor, hasNoPaper, subjectModeFor, baseCoreStateFor, subjectGradeState, gradeStateLabel,
+  toCsv, papersFor, hasNoPaper, subjectModeFor, subjectFieldsFromStates, subjectGradeState, gradeStateLabel,
   TT_DAYS, TT_PERIOD_NUMBERS, periodInfo, slotDocId, entryFromAssignment, entryLabel, slotsOfTeacher,
   lessonsPerDay, timetableVenueClashes, compareTimetables, WHOLE_GRADE_GROUP, WHOLE_GRADE_SUBJECTS,
   subjectOfferedIn, examVenueIds, examSeating, examVenueOf, examVenueText, MAX_EXAM_VENUES
 } from './rules-engine.js';
 
-import { parseWorkbook, buildImportPlan, assignmentDocId } from './importer.js';
+import { openLookPicker, followLook } from './look.js';
+import { parseWorkbook, buildImportPlan, templateSheets, assignmentDocId } from './importer.js';
 import { installFeatures } from './features.js';
 import { installV7 } from './v7.js';
 import { installV8 } from './v8.js';
+import { installSchoolYear, STATUS_LABEL } from './school-year.js';
 
 /* =====================================================================
    1. Tiny helpers
@@ -342,7 +344,8 @@ const store = IS_CONFIGURED ? makeSupabaseStore() : makeMemoryStore();
    3. Application state + derived data
    ===================================================================== */
 
-const S = { staff: [], students: [], classes: [], subjects: [], assignments: [], venues: [], exams: [], timetable: [], settings: [], calendar: [], relief: [], activity: [] };
+/** students and staff: the people here now. leavers and staffLeft: those who left or graduated (see school-year.js). */
+const S = { staff: [], staffLeft: [], students: [], leavers: [], classes: [], subjects: [], assignments: [], venues: [], exams: [], timetable: [], settings: [], calendar: [], relief: [], activity: [] };
 
 const UI = {
   tab: 'home',
@@ -746,7 +749,10 @@ function startSync() {
         return d;
       });
       list.sort(SORTERS[key]);
-      S[key] = list;
+      if (key === 'students' || key === 'staff') {
+        S[key === 'staff' ? 'staffLeft' : 'leavers'] = list.filter((d) => d.Status);
+        S[key] = list.filter((d) => !d.Status);
+      } else S[key] = list;
       UI.loaded.add(key);
       if (key === 'staff') verifyTeacher();
       if (key === 'settings') applyAppearance();
@@ -840,6 +846,7 @@ const TAB_DEFS = [
   { id: 'cocu', label: 'Sports & COCU', who: 'coord:Cocu', hideable: true },
   { id: 'calendar', label: 'Calendar', who: 'public', hideable: true },
   { id: 'exams', label: 'Exams', who: 'public', hideable: true },
+  { id: 'schoolyear', label: 'School year', who: 'admin' },
   { id: 'exports', label: 'Exports', who: 'admin' },
   { id: 'audit', label: 'Audit', who: 'admin' },
   { id: 'activity', label: 'Activity log', who: 'admin' },
@@ -898,7 +905,7 @@ const NAV_GROUPS = [
   { title: '', ids: ['home', 'dashboard'] },
   { title: 'People', ids: ['students', 'teachers', 'staff', 'classes', 'subjects', 'homeroom', 'mysubjects', 'cocu'] },
   { title: 'Daily', ids: ['timetable', 'attendance', 'relief', 'calendar', 'exams'] },
-  { title: 'Admin', ids: ['notices', 'exports', 'audit', 'activity', 'access', 'settings'] }
+  { title: 'Admin', ids: ['schoolyear', 'notices', 'exports', 'audit', 'activity', 'access', 'settings'] }
 ];
 
 /** The Marks side app link: the admin switches it on or off in Settings (separately for the admin's own menu and for teachers and visitors). */
@@ -930,6 +937,17 @@ function renderTabs() {
   const rest = list.filter((t) => !placed.has(t.id));
   if (rest.length) html.push(`<div class="side-group">${rest.map(btn).join('')}</div>`);
   nav.innerHTML = html.join('');
+  renderDock(byId);
+}
+
+/** Phone: the pages used most, at the bottom of the screen. */
+const DOCK_TABS = ['home', 'attendance', 'timetable', 'mysubjects', 'students', 'classes', 'exams'];
+function renderDock(byId) {
+  const dock = $('#dock');
+  const items = DOCK_TABS.map((id) => byId[id]).filter(Boolean).slice(0, 4);
+  dock.innerHTML = items.map((t) => `<button type="button" data-dock="${t.id}" ${t.id === UI.tab ? 'aria-current="page"' : ''}>${iconSvg(t.id)}<span>${esc(tabLabel(t))}</span></button>`).join('')
+    + `<button type="button" data-dock="" aria-label="Open the full menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>`;
+  document.body.classList.add('has-dock');
 }
 
 function setSidebar(open) {
@@ -980,7 +998,7 @@ function updateAdminVisibility() {
 /* ---------- small formatters used everywhere ---------- */
 
 const subjectName = (sid) => (ctx().subjectById[sid] || {}).Name || sid || '';
-const teacherName = (code) => (ctx().staffByCode[code] || {}).Name || '';
+const teacherName = (code) => (ctx().staffByCode[code] || S.staffLeft.find((s) => s.TeacherCode === code) || {}).Name || '';
 const teacherTag = (code) => code ? `<span class="tcode" title="${esc(teacherName(code))}">${esc(code)}</span>` : '<span class="muted">-</span>';
 
 function badge(text, kind = '', title = '') {
@@ -1082,6 +1100,12 @@ function renderAuth() {
   const topIn = $('#btn-top-signin');
   if (topIn) topIn.hidden = !tBtn || tBtn.hidden || !!UI.teacher;
   updateAdminVisibility();
+  const admin = isAdmin();
+  const who = admin ? 'admin' : UI.teacher ? UI.teacher.code : '';
+  followLook(who, store.prefsGet && {
+    get: () => (admin ? store.prefsGet() : store.prefsGet(UI.teacher.code, UI.teacher.pass)),
+    save: (d) => (admin ? store.prefsSave(d) : store.prefsSave(d, UI.teacher.code, UI.teacher.pass))
+  });
   document.dispatchEvent(new CustomEvent('iism-auth'));
 }
 
@@ -1110,6 +1134,7 @@ function initAuth() {
   $('#btn-teacher').addEventListener('click', () => openTeacherLogin());
   $('#btn-top-signin').addEventListener('click', () => openTeacherLogin());
   $('#btn-theme').addEventListener('click', () => openThemePicker());
+  $('#dock').addEventListener('click', (e) => { const b = e.target.closest('[data-dock]'); if (!b) return; if (b.dataset.dock) showTab(b.dataset.dock); else setSidebar(!sidebarOpen()); });
   $('#btn-refresh').addEventListener('click', async () => {
     const b = $('#btn-refresh');
     b.disabled = true;
@@ -1133,7 +1158,10 @@ function initAuth() {
     if (!user && navigator.onLine && UI.teacher && UI.teacher.pass === MS_PASS) logoutTeacher();   // the Microsoft session has ended
     if (ms && ms.code) enterMicrosoft(ms.code);
     renderAuth();
-    if (ms && !ms.code) {
+    if (ms && ms.left) {
+      toast('Your account is closed because you have left the school. Ask the admin if this is wrong.', 'error', 12000);
+      store.signOut();
+    } else if (ms && !ms.code) {
       if (ms.failed) toast(ms.missing ? 'Microsoft sign-in is not set up in the database yet. The admin needs to run update-v13.sql.' : 'Could not check your Microsoft account. Please try again.', 'error', 9000);
       else openMicrosoftLinkWhenReady(ms.email);
     }
@@ -1368,76 +1396,126 @@ async function ensureXLSX() {
   return window.XLSX;
 }
 
+/** Downloads the Excel template: empty, or with today's data ready to edit. */
+async function downloadTemplate(withData) {
+  requireAdmin();
+  let X;
+  try { X = await ensureXLSX(); } catch (e) { toast('The Excel library could not be loaded. Check the internet connection.', 'error'); return; }
+  const wb = X.utils.book_new();
+  templateSheets(S, withData).forEach((sh) => {
+    const ws = X.utils.aoa_to_sheet(sh.rows);
+    const wide = sh.rows.slice(sh.name === 'How to' ? 6 : 0, 60);
+    ws['!cols'] = (sh.name === 'How to' ? [18, 26, 58, 18] : sh.rows[0].map((h, c) => Math.min(38, Math.max(...wide.map((r) => String(r[c] ?? '').length), 8) + 2))).map((wch) => ({ wch }));
+    X.utils.book_append_sheet(wb, ws, sh.name);
+  });
+  X.writeFile(wb, withData ? `edu-studio-data-${today()}.xlsx` : 'edu-studio-template.xlsx');
+}
+
+const IMPORT_NAMES = { staff: 'Teachers and staff', students: 'Students', classes: 'Classes', subjects: 'Subjects', teaching_assignments: 'Teaching', venues: 'Venues', exam_timetable: 'Exams' };
+const IMPORT_FIELDS = { TeacherCode: 'Short name', StudentID: 'Student ID', TeacherID: 'Teacher ID', BirthDate: 'Birth date', SportHouse: 'Sport house', IntensiveEnglish: 'Intensive English', EnrolledSubjects: 'Subjects',
+  HomeroomTeacherCode: 'Homeroom teacher', Props: 'Sports and COCU', Mode: 'How it is taught', GradeSetup: 'Grades', SeatingCapacity: 'Seats' };
+/** Fields that only follow from another one, so the list of changes stays short. */
+const IMPORT_QUIET = new Set(['OfferedGrades', 'OfferedSet', 'CoreOn', 'CoreOff', 'WholeGrade', 'Section', 'ExamPapersByGrade', 'Groups', 'Group', 'SubjectID']);
+
+/** One line of the preview: who or what, and the old and new values. */
+function importLine(o) {
+  const d = { ...o.old, ...o.data };
+  const name = o.col === 'teaching_assignments' ? `${d.TeacherCode}: ${subjectName(d.SubjectID)} ${d.Class || 'Grade ' + d.Grade}` : d.Name || d.ClassID || d.VenueID || d.ExamID || o.id;
+  if (o.isNew) return `<li><b>${esc(name)}</b> <small class="muted">${esc([d.Class, d.Role, d.Venue].filter(Boolean).join(', '))}</small></li>`;
+  const show = (k, v) => {
+    if (k === 'EnrolledSubjects' || k === 'Props' || k === 'GradeSetup') return null;
+    return v === true ? 'Yes' : v === false || v === null || v === undefined || v === '' ? 'empty' : String(typeof v === 'object' ? JSON.stringify(v) : v);
+  };
+  const parts = o.fields.filter((k) => !IMPORT_QUIET.has(k)).map((k) => {
+    const label = IMPORT_FIELDS[k] || k, a = show(k, o.old[k]), b = show(k, o.data[k]);
+    if (a !== null) return `${esc(label)}: <s>${esc(a)}</s> ${esc(b)}`;
+    const x = o.old[k] || {}, y = o.data[k] || {};
+    const plus = Object.keys(y).filter((n) => String(y[n] ?? '') !== String(x[n] ?? '')), minus = Object.keys(x).filter((n) => !(n in y));
+    const text = (n) => (k === 'EnrolledSubjects' ? n : k === 'GradeSetup' ? `Grade ${n} ${gradeStateLabel(y[n])}` : `${n} ${y[n]}`);
+    return `${esc(label)}: ${esc([...plus.map((n) => '+ ' + text(n)), ...minus.map((n) => '- ' + n)].join(', '))}`;
+  });
+  return `<li><b>${esc(name)}</b> <small>${parts.join('; ') || 'details'}</small></li>`;
+}
+
 function openImportModal() {
   requireAdmin();
   let wb = null, plan = null;
-  const KINDS = [['auto', 'Auto-detect (recommended)'], ['staff', 'Staff / Teachers'], ['students', 'Students'], ['matrix', 'Student enrolment matrix (e.g. "Grade 10")'],
-    ['classes', 'Classes'], ['subjects', 'Subjects'], ['assignments', 'Teaching assignments'], ['venues', 'Venues'], ['exams', 'Exam timetable']];
+  const KINDS = [['auto', 'Find out by itself'], ['staff', 'Teachers and staff'], ['students', 'Students'], ['matrix', 'Subjects of each student'],
+    ['classes', 'Classes'], ['subjects', 'Subjects'], ['assignments', 'Teaching'], ['venues', 'Venues'], ['exams', 'Exam timetable']];
   const m = openModal({
-    title: 'Import',
+    title: 'Import from Excel',
     wide: true,
     body: `
-      <div class="form-grid">
-        <div class="full"><label class="lbl" for="imp-file">File</label><input id="imp-file" type="file" accept=".xlsx,.xls,.csv"></div>
-        <div><label class="lbl" for="imp-kind">Table type (for CSV files)</label>
-          <select id="imp-kind" class="cell-input">${options(KINDS.map(([v, l]) => ({ value: v, label: l })), 'auto')}</select></div>
-        <div class="check-wrap"><label class="check"><input type="checkbox" id="imp-replace"> Replace mode: delete existing documents of the imported collections that are not in the file</label></div>
-        <div class="full note" id="imp-preview">Choose a file to preview what will be imported.</div>
-      </div>`,
+      <ol class="steps">
+        <li><b>Get the file</b><p class="muted">Start empty, or with what is in the app now and change only what you need.</p>
+          <div class="btn-row"><button type="button" class="btn" data-tpl="0">Empty template</button><button type="button" class="btn" data-tpl="1">Template with my data</button></div></li>
+        <li><b>Fill it in and choose it here</b>
+          <label class="drop" id="imp-drop"><input id="imp-file" type="file" accept=".xlsx,.xls,.csv"><span id="imp-name">Choose the file, or drop it here</span></label></li>
+        <li><b>Check, then import</b><div id="imp-preview" class="muted">Every change is shown here first.</div></li>
+      </ol>
+      <details class="more"><summary>More options</summary>
+        <div class="form-grid"><div><label class="lbl" for="imp-kind">What a CSV file holds</label><select id="imp-kind" class="cell-input">${options(KINDS.map(([v, l]) => ({ value: v, label: l })), 'auto')}</select></div></div>
+        <label class="check"><input type="checkbox" id="imp-replace"> Also delete classes, subjects, teaching, venues and exams that are not in the file. Students and staff are never deleted.</label></details>`,
     footer: [
       { label: 'Cancel' },
       {
         label: 'Import', kind: 'primary', id: 'imp-go',
         onClick: async () => {
-          if (!plan || !plan.ops.length) { toast('Nothing to import yet. Choose a file first.', 'error'); return false; }
-          if ($('#imp-replace', m.el).checked && plan.deletes.length) {
-            const ok = await confirmDialog(`Replace mode will delete <b>${plan.deletes.length}</b> existing document(s) that are not in the file. Continue?`, { danger: true, okLabel: 'Import and delete' });
+          if (!plan || !(plan.ops.length || plan.deletes.length)) { toast(plan ? 'The file has no changes.' : 'Choose a file first.', 'info'); return false; }
+          if (plan.deletes.length) {
+            const ok = await confirmDialog(`This also deletes <b>${plan.deletes.length}</b> record(s) that are not in the file. Continue?`, { danger: true, okLabel: 'Import and delete' });
             if (!ok) return false;
           }
-          const ops = [
+          const p = toastProgress('Importing');
+          await runBatch([
             ...plan.ops.map((o) => ({ type: 'merge', col: o.col, id: o.id, data: o.data })),
             ...plan.deletes.map((d) => ({ type: 'delete', col: d.col, id: d.id }))
-          ];
-          const p = toastProgress('Importing');
-          await runBatch(ops, p.update);
+          ], p.update);
           p.done();
-          toast(`Imported ${plan.ops.length} document(s)${plan.deletes.length ? `, deleted ${plan.deletes.length}` : ''}.`, 'success', 6000);
+          toast(`Imported ${plan.ops.length} change(s)${plan.deletes.length ? `, deleted ${plan.deletes.length}` : ''}.`, 'success', 6000);
         }
       }
     ]
   });
+  const go = $('#imp-go', m.el);
   const preview = $('#imp-preview', m.el);
+  const fail = (e) => { console.error(e); plan = null; go.disabled = true; preview.innerHTML = `<span class="text-bad">Could not read the file: ${esc((e && e.message) || e)}</span>`; };
+  go.disabled = true;
   const rebuild = async () => {
     if (!wb) return;
     try {
       const XLSX = await ensureXLSX();
       const parsed = parseWorkbook(XLSX, wb, $('#imp-kind', m.el).value);
-      plan = buildImportPlan(parsed, { staff: S.staff, students: S.students, classes: S.classes, subjects: S.subjects, assignments: S.assignments, venues: S.venues, exams: S.exams },
+      ctx();   // the curriculum rules follow the current settings
+      plan = buildImportPlan(parsed, { staff: S.staff, students: S.students, leavers: S.leavers, staffLeft: S.staffLeft, classes: S.classes, subjects: S.subjects, assignments: S.assignments, venues: S.venues, exams: S.exams },
         { replace: $('#imp-replace', m.el).checked });
-      const rows = Object.entries(plan.summary).map(([k, n]) => `<tr><td>${esc(k)}</td><td class="num">${n}</td><td class="num">${plan.deleteSummary[k] || 0}</td></tr>`).join('');
-      preview.innerHTML = `
-        <div><b>Sheets found:</b> ${plan.sheets.map((s) => `${esc(s.name)} <small>(${esc(s.kind)}, ${s.rows} rows)</small>`).join(' &middot; ') || 'none'}</div>
-        ${rows ? `<table class="mini-table"><thead><tr><th>Collection</th><th>Write</th><th>Delete</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="text-bad">No importable rows found.</p>'}
-        ${plan.warnings.length ? `<details><summary>${plan.warnings.length} warning(s)</summary><ul class="warn-list">${plan.warnings.slice(0, 60).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}`;
-    } catch (e) {
-      console.error(e);
-      plan = null;
-      preview.innerHTML = `<span class="text-bad">Could not read the file: ${esc(e.message || e)}</span>`;
-    }
+      const n = plan.ops.length;
+      go.disabled = !(n || plan.deletes.length);
+      go.textContent = n ? `Import ${n} change${n === 1 ? '' : 's'}` : 'Import';
+      preview.innerHTML = Object.entries(plan.summary).map(([k, c]) => {
+        const list = plan.ops.filter((o) => o.col === k);
+        const head = `<b>${esc(IMPORT_NAMES[k] || k)}</b> <span class="imp-counts">${c.added ? badge(c.added + ' new', 'ok') : ''} ${c.changed ? badge(c.changed + ' changed', 'warn') : ''} ${c.same ? `<span class="muted">${c.same} the same</span>` : ''} ${plan.deleteSummary[k] ? badge(plan.deleteSummary[k] + ' deleted', 'bad') : ''}</span>`;
+        if (!list.length) return `<div class="imp-row">${head}</div>`;
+        const lines = (part, title) => (part.length ? `<h4>${title}</h4><ul>${part.slice(0, 100).map(importLine).join('')}</ul>${part.length > 100 ? `<p class="muted small">and ${part.length - 100} more</p>` : ''}` : '');
+        return `<details class="imp-row"><summary>${head}</summary>${lines(list.filter((o) => o.isNew), 'New')}${lines(list.filter((o) => !o.isNew), 'Changed')}</details>`;
+      }).join('') || '<p class="text-bad">No rows were found. Use the template, and keep its sheet names and headings.</p>';
+      if (plan.warnings.length) preview.innerHTML += `<details class="imp-row" open><summary><b>To check</b> <span class="imp-counts">${badge(plan.warnings.length, 'bad')}</span></summary><ul>${plan.warnings.slice(0, 100).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>`;
+    } catch (e) { fail(e); }
   };
-  $('#imp-file', m.el).addEventListener('change', async (e) => {
-    const f = e.target.files[0];
+  const take = async (f) => {
     if (!f) return;
-    preview.textContent = 'Reading file...';
+    $('#imp-name', m.el).textContent = f.name;
+    preview.textContent = 'Reading the file...';
     try {
       const XLSX = await ensureXLSX();
-      if (/\.csv$/i.test(f.name)) wb = XLSX.read(await f.text(), { type: 'string' });
-      else wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+      wb = /\.csv$/i.test(f.name) ? XLSX.read(await f.text(), { type: 'string' }) : XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: false });
       await rebuild();
-    } catch (err) {
-      preview.innerHTML = `<span class="text-bad">Could not read the file: ${esc(err.message || err)}</span>`;
-    }
-  });
+    } catch (err) { fail(err); }
+  };
+  $('#imp-file', m.el).addEventListener('change', (e) => take(e.target.files[0]));
+  const drop = $('#imp-drop', m.el);
+  ['dragover', 'dragleave', 'drop'].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.toggle('on', n === 'dragover'); if (n === 'drop') take(e.dataTransfer.files[0]); }));
+  m.el.addEventListener('click', (e) => { const b = e.target.closest('[data-tpl]'); if (b) downloadTemplate(b.dataset.tpl === '1'); });
   $('#imp-kind', m.el).addEventListener('change', rebuild);
   $('#imp-replace', m.el).addEventListener('change', rebuild);
 }
@@ -1617,6 +1695,7 @@ function openTeacherDetail(code) {
       ${duties.map((e) => `<tr><td>${esc(fmtDate(e.Date))}</td><td>${esc(e.StartTime)}-${esc(e.EndTime)}</td><td>${esc(subjectName(e.SubjectID))} ${esc(e.PaperName)} (G${e.Grade})</td><td>${esc(examVenueText(e, c))}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No invigilation duties.</td></tr>'}</tbody></table>` : ''}`,
     footer: [
       ...(isAdmin() ? [{ label: 'Assign subjects', kind: 'primary', onClick: () => { UI.f.mysubjects.as = code; UI.f.mysubjects.subject = ''; showTab('mysubjects'); return true; } }] : []),
+      ...(isAdmin() ? [{ label: 'Replace', onClick: () => { FEATURE_API.openReplace(code); return true; } }] : []),
       { label: 'Print schedule', kind: isAdmin() ? '' : 'primary', onClick: () => { printHtml(teacherSheetHtml(code)); return false; } },
       { label: 'Print timetable', onClick: () => { printHtml(timetableSheetHtml([code]), { orientation: 'landscape' }); return false; } },
       { label: 'Close' }
@@ -1928,6 +2007,7 @@ function studentsBuild() {
         <button class="btn btn-sm" data-act="bulk-auto">Apply auto-assign rules</button>
         <button class="btn btn-sm" data-act="bulk-exc-on">Mark approved exception</button>
         <button class="btn btn-sm" data-act="bulk-exc-off">Clear exception</button>
+        <button class="btn btn-sm" data-act="bulk-leave">Left or graduated...</button>
         <button class="btn btn-sm btn-danger" data-act="bulk-del">Delete</button>
         <button class="btn btn-sm" data-act="bulk-clear">Clear selection</button>
       </div>
@@ -1940,6 +2020,7 @@ function studentsBuild() {
     const [id, key] = p.split(':'); $(id, root).addEventListener('change', (e) => { f[key] = e.target.value; f.page = 1; if (key === 'subject') f.group = ''; studentsRefresh(); });
   });
   bindActions(root, {
+    import: () => openImportModal(),
     add: () => openStudentEditor(null),
     print: () => previewStudentList(filterStudents(f), 'Student list', describeStudentFilter(f), { subject: f.subject, group: f.group, cls: f.cls }),
     edit: (t) => openStudentEditor(t.dataset.id),
@@ -1960,6 +2041,7 @@ function studentsBuild() {
     'bulk-auto': async () => { const list = S.students.filter((s) => UI.selected.has(s.StudentID)); try { toast(describeAutoAssign(await autoAssignStudents(list)), 'success', 6000); } catch (e) { /* reported */ } },
     'bulk-exc-on': () => bulkException(true),
     'bulk-exc-off': () => bulkException(false),
+    'bulk-leave': () => FEATURE_API.openLeave([...UI.selected], () => { UI.selected.clear(); studentsRefresh(); }),
     'bulk-del': () => deleteStudents([...UI.selected]),
     'bulk-clear': () => { UI.selected.clear(); studentsRefresh(); }
   });
@@ -2147,6 +2229,7 @@ function studentsRefresh() {
         <td>${hr ? `${esc(fullName(hr) || hr)} <small class="muted">${esc(hr)}</small>` : '<span class="muted">not set</span>'}</td></tr>`;
     }).join('');
     $('#st-landing', root).innerHTML = `<div class="toolbar"><h2>Students</h2><span class="spacer"></span>
+        <button type="button" class="btn admin-only" data-act="import">Import from Excel</button>
         <button type="button" class="btn btn-primary admin-only" data-act="add">+ Add student</button>
         <button type="button" class="btn btn-primary" data-act="showall">All students (${S.students.length})</button></div>
       <div class="table-wrap tbl-scroll"><table class="data" id="st-class-table"><thead><tr><th class="sticky-col">Class</th><th class="num">Grade</th><th class="num">Students</th><th>Homeroom teacher</th></tr></thead>
@@ -2246,6 +2329,7 @@ function openStudentCard(sid) {
     footer: [
       { label: 'Print subject list', kind: 'primary', onClick: () => { printHtml(studentSubjectSheetHtml(sid)); return false; } },
       ...(isAdmin() ? [{ label: 'Edit subjects', onClick: (api) => { api.close(); openStudentEditor(sid); return false; } }] : []),
+      ...(isAdmin() ? [{ label: 'Leaving', onClick: (api) => { api.close(); FEATURE_API.openLeave([sid]); return false; } }] : []),
       ...(isHomeroomOf(st) ? [{ label: 'Change subjects', onClick: (api) => { api.close(); openHomeroomEditor(sid); return false; } }] : []),
       { label: 'Close' }
     ]
@@ -2256,7 +2340,7 @@ function stripMeta(o) { const x = { ...o }; Object.keys(x).forEach((k) => { if (
 async function deleteStudents(ids) {
   if (!ids.length) return;
   requireAdmin();
-  const ok = await confirmDialog(`Delete <b>${ids.length}</b> student record(s)? They are also removed from exam seat lists the next time lists are re-matched.`, { danger: true, okLabel: 'Delete' });
+  const ok = await confirmDialog(`Delete <b>${ids.length}</b> student record(s)? Their attendance is deleted too and cannot be brought back. For somebody who left the school, use <b>Leaving</b> instead.`, { danger: true, okLabel: 'Delete' });
   if (!ok) return;
   try {
     await runBatch(ids.map((id) => ({ type: 'delete', col: COL.students, id: docId(id) })));
@@ -2437,6 +2521,8 @@ function openStudentEditor(id) {
           const sid = $('#se-id', root).value.trim();
           if (!sid) { toast('StudentID is required.', 'error'); return false; }
           if (isNew && ctx().studentById[sid]) { toast(`StudentID ${sid} already exists.`, 'error'); return false; }
+          const gone = isNew && S.leavers.find((x) => x.StudentID === sid);
+          if (gone) { toast(`${gone.Name} (${sid}) ${STATUS_LABEL[gone.Status].toLowerCase()} before. Bring them back in School year.`, 'error', 7000); return false; }
           if (!d.Name) { toast('Name is required.', 'error'); return false; }
           if (!d.Class) { toast('Pick a class.', 'error'); return false; }
           const data = { ...st, ...d, StudentID: sid };
@@ -2661,21 +2747,6 @@ const MODE_LABEL = { class: 'Whole class', block: 'Subject block', whole: 'Whole
 /** Where a subject stands in a grade: 'none', 'core', 'stream:<Name>', or 'choice'. */
 function gradeState(sub, g) {
   return subjectGradeState(sub, g);
-}
-/** The subject fields that record a table of grade states (explicit GradeSetup plus synced legacy fields). */
-function subjectFieldsFromStates(sub, states) {
-  const GradeSetup = {};
-  const OfferedGrades = [];
-  const CoreOn = [], CoreOff = [];
-  GRADES.forEach((g) => {
-    const want = states[g] || 'none';
-    GradeSetup[String(g)] = want;
-    if (want !== 'none') OfferedGrades.push(g);
-    const base = baseCoreStateFor(sub, g);
-    if (want === 'core' && base !== 'core') CoreOn.push(g);
-    else if ((want === 'choice' || want === 'none') && (base === 'core' || base.startsWith('stream:'))) CoreOff.push(g);
-  });
-  return { GradeSetup, OfferedGrades, OfferedSet: true, CoreOn, CoreOff };
 }
 /** A short unique ID for a new subject (people never see it; the app shows the name). */
 function newSubjectId(name) {
@@ -3523,6 +3594,7 @@ function staffBuild() {
     edit: (t) => { UI.editing.staff = t.dataset.id; staffRefresh(); },
     cancel: () => endEdit('staff'),
     save: (t) => saveStaff(t.dataset.id),
+    leave: (t) => FEATURE_API.openReplace(t.dataset.id),
     del: (t) => deleteStaff(t.dataset.id)
   });
 }
@@ -3547,7 +3619,7 @@ function staffRefresh() {
       { h: 'Role', cell: (r) => esc(r.Role || ''), edit: (r) => inputHtml({ f: 'Role', value: r.Role || '', ph: 'e.g. SECRETARY', list: 'dl-staff-roles', w: 'w-name' }) + `<datalist id="dl-staff-roles">${roles.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` },
       { h: 'TeacherID', admin: true, cell: (r) => (admin ? (r.TeacherID ? `<code>${esc(r.TeacherID)}</code>` : '<span class="muted">not set</span>') : ''), edit: (r) => inputHtml({ f: 'TeacherID', value: r.TeacherID || '', ph: 'TeacherID', w: 'w-name' }) }
     ],
-    actions: (r) => `<button class="btn btn-sm" data-act="edit" data-id="${esc(r.TeacherCode)}">Edit</button> <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(r.TeacherCode)}">Delete</button>`
+    actions: (r) => `<button class="btn btn-sm" data-act="edit" data-id="${esc(r.TeacherCode)}">Edit</button> <button class="btn btn-sm" data-act="leave" data-id="${esc(r.TeacherCode)}">Leaving</button> <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(r.TeacherCode)}">Delete</button>`
   });
 }
 
@@ -3561,7 +3633,7 @@ async function saveStaff(id) {
   if (!String(v.Name || '').trim()) { toast('Enter the name.', 'error'); return; }
   if (!String(v.Role || '').trim()) { toast('Enter the role (for example SECRETARY).', 'error'); return; }
   if (isTeachingRole(v.Role)) { toast('That role is a teaching role. Teachers are added through the importer or the Teachers tab, not here.', 'error', 6000); return; }
-  if (isNew && ctx().staffByCode[code]) { toast(`The code ${code} is already used.`, 'error'); return; }
+  if (isNew && (ctx().staffByCode[code] || S.staffLeft.some((x) => x.TeacherCode === code))) { toast(`The code ${code} is already used.`, 'error'); return; }
   const prev = ctx().staffByCode[code] || {};
   try {
     await saveDoc('staff', code, { ...stripMeta(prev), TeacherCode: code, Name: v.Name.trim(), Role: v.Role.trim().toUpperCase(), TeacherID: v.TeacherID || '' });
@@ -5423,49 +5495,10 @@ function initResponsive() {
   run();
 }
 
-/* =====================================================================
-   Theme colour (per device)
-   ===================================================================== */
-
+/** The Customise box (look.js); the school's own font is the starting point. */
 function openThemePicker() {
-  const T = window.IISMTheme;
-  if (!T) { toast('Customise is not available in this browser.', 'error'); return null; }
-  const school = () => { const a = appSettings(); return { f: a.Font || 'comfortaa', s: a.FontSize || 'm' }; };
-  const curFont = () => T.getOwnFont() || school();
-  const cur = T.get();
-  const f0 = curFont();
-  return openModal({
-    title: 'Customise',
-    body: `      <p class="muted small">These choices are for you only and are kept on this device.</p>
-      <span class="lbl">Colour</span>
-      <div class="swatch-row" role="radiogroup" aria-label="Preset colours">${T.PRESETS.map((p) => `<button type="button" class="swatch ${p.hex.toLowerCase() === cur.toLowerCase() ? 'on' : ''}" style="background:${p.hex}" data-hex="${p.hex}" title="${esc(p.name)}" aria-label="${esc(p.name)}"></button>`).join('')}</div>
-      <div class="form-grid">
-        <div><label class="lbl" for="th-custom">Any other colour</label><input type="color" id="th-custom" class="color-input" value="${esc(cur)}"></div>
-        <div><label class="lbl" for="th-mode">Light or dark</label><select id="th-mode" class="cell-input"><option value="auto" ${T.getMode() === 'auto' ? 'selected' : ''}>Follow my device</option><option value="light" ${T.getMode() === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${T.getMode() === 'dark' ? 'selected' : ''}>Dark</option></select></div>
-        <div><label class="lbl" for="th-font">Font</label><select id="th-font" class="cell-input">${Object.entries(T.FONTS).map(([k, f]) => `<option value="${k}" ${f0.f === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
-        <div><label class="lbl" for="th-size">Text size</label><select id="th-size" class="cell-input">${Object.entries(T.SIZES).map(([k, f]) => `<option value="${k}" ${f0.s === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
-      </div>
-      <p class="th-sample">The quick brown fox jumps over the lazy dog. 0123456789</p>`,
-    footer: [
-      { label: 'Reset everything', onClick: () => { T.set(T.DEFAULT); T.setMode('auto'); T.clearOwnFont(); const sf = school(); T.applyFont(sf.f, sf.s, false); toast('Back to the school defaults.', 'success', 1800); return true; } },
-      { label: 'Done', kind: 'primary' }
-    ],
-    onOpen: (api) => {
-      const root = api.el;
-      root.addEventListener('click', (e) => {
-        const b = e.target.closest('[data-hex]');
-        if (!b) return;
-        T.set(b.dataset.hex);
-        $('#th-custom', root).value = b.dataset.hex;
-        $$('.swatch', root).forEach((x) => x.classList.toggle('on', x === b));
-      });
-      $('#th-custom', root).addEventListener('input', (e) => { T.set(e.target.value); $$('.swatch', root).forEach((x) => x.classList.remove('on')); });
-      $('#th-mode', root).addEventListener('change', (e) => T.setMode(e.target.value));
-      const font = () => T.setOwnFont($('#th-font', root).value, $('#th-size', root).value);
-      $('#th-font', root).addEventListener('change', font);
-      $('#th-size', root).addEventListener('change', font);
-    }
-  });
+  const a = appSettings();
+  return openLookPicker(openModal, { f: a.Font || window.IISMTheme.DEFAULT_FONT, s: a.FontSize || 'm' }, !!UI.teacher || isAdmin());
 }
 
 /* =====================================================================
@@ -5473,6 +5506,7 @@ function openThemePicker() {
    ===================================================================== */
 
 const ICONS = {
+  schoolyear: '<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/><path d="M9 15l2 2 4-4"/>',
   cocu: '<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8 20h8M10 17h4"/>',
   notices: '<path d="M4 10v4h3l7 4V6L7 10z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
   students: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/>',
@@ -5521,6 +5555,7 @@ function homeTileInfo(id) {
     dashboard: ['Overview'],
     classes: [`${S.classes.length} classes`],
     subjects: [`${S.subjects.length} subjects`],
+    schoolyear: ['Semesters, leavers'],
     exports: ['Print lists'],
     audit: ['Health check'],
     settings: ['Tabs and logo']
@@ -5710,9 +5745,9 @@ function settingsRefresh() {
     <div class="panel"><h2>Look</h2>
       <p class="muted small">This is the default font and size for everyone. Each person can choose their own with Customise in the side menu.</p>
       <div class="form-grid">
-        <div><label class="lbl" for="st-font">Font</label><select id="st-font" class="cell-input">${Object.entries(window.IISMTheme.FONTS).map(([k, f]) => `<option value="${k}" ${(app.Font || 'comfortaa') === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
+        <div><label class="lbl" for="st-font">Font</label><select id="st-font" class="cell-input">${Object.entries(window.IISMTheme.FONTS).map(([k, f]) => `<option value="${k}" ${(app.Font || window.IISMTheme.DEFAULT_FONT) === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
         <div><label class="lbl" for="st-fsize">Text size</label><select id="st-fsize" class="cell-input">${Object.entries(window.IISMTheme.SIZES).map(([k, f]) => `<option value="${k}" ${(app.FontSize || 'm') === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
-        <div><label class="lbl" for="st-mode">Mode on this device</label><select id="st-mode" class="cell-input"><option value="auto" ${window.IISMTheme.getMode() === 'auto' ? 'selected' : ''}>Follow device</option><option value="light" ${window.IISMTheme.getMode() === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${window.IISMTheme.getMode() === 'dark' ? 'selected' : ''}>Dark</option></select></div>
+        <div><label class="lbl" for="st-mode">Your own mode</label><select id="st-mode" class="cell-input"><option value="light" ${window.IISMTheme.getMode() === 'light' ? 'selected' : ''}>Light</option><option value="auto" ${window.IISMTheme.getMode() === 'auto' ? 'selected' : ''}>Follow device</option><option value="dark" ${window.IISMTheme.getMode() === 'dark' ? 'selected' : ''}>Dark</option></select></div>
       </div></div>
     <details class="panel"><summary class="panel-head"><h2>Subject colours</h2><span class="panel-sub">Used on every timetable</span></summary>
       <div class="scolor-grid">${scRows}</div>
@@ -6291,6 +6326,7 @@ const FEATURE_API = {
 installFeatures(FEATURE_API);
 installV7(FEATURE_API);
 installV8(FEATURE_API);
+installSchoolYear(FEATURE_API);
 
 /** Menu button, backdrop, light/dark button and the school-wide font. */
 const MODE_ICONS = {
@@ -6309,7 +6345,7 @@ function applyAppearance() {
   const T = window.IISMTheme;
   if (!T) return;
   const a = appSettings();
-  if (a.Font || a.FontSize) T.applyFont(a.Font || 'comfortaa', a.FontSize || 'm', true);
+  if (a.Font || a.FontSize) T.applyFont(a.Font || window.IISMTheme.DEFAULT_FONT, a.FontSize || 'm', true);
   const own = T.getOwnFont && T.getOwnFont();
   if (own) T.applyFont(own.f, own.s, false); /* a person's own choice wins over the school default */
 }

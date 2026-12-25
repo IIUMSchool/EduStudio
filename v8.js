@@ -423,20 +423,19 @@ export function installV8(api) {
   /* =====================================================================
      2. Name badge in the side menu
      ===================================================================== */
-  function hueOf(str) { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) % 360; return h; }
   function renderSideUser() {
     const b = $('#side-user');
     if (!b) return;
-    let label = '', name = '', role = '', hue = 0;
-    if (isAdmin()) { label = 'Admin'; name = 'Admin'; role = 'Administrator'; hue = 28; }
+    let label = '', name = '', role = '';
+    if (isAdmin()) { label = 'Admin'; name = 'Admin'; role = 'Administrator'; }
     else if (UI.teacher) {
-      label = UI.teacher.code; name = fullName(UI.teacher.code); hue = hueOf(UI.teacher.code);
+      label = UI.teacher.code; name = fullName(UI.teacher.code);
       const lv = roleLevel();
       role = [lv === 'coordinator' ? 'Coordinator' : 'Teacher', departmentOf(UI.teacher.code)].filter(Boolean).join(' - ');
-    } else { label = '?'; name = 'Not signed in'; role = 'Tap to sign in'; hue = 210; }
+    } else { label = '?'; name = 'Not signed in'; role = 'Tap to sign in'; }
     const size = label.length <= 2 ? '1.25rem' : label.length <= 4 ? '.95rem' : label.length <= 6 ? '.74rem' : '.62rem';
     b.hidden = false;
-    b.innerHTML = `<span class="su-badge" style="--su-h:${hue};font-size:${size}" aria-hidden="true">${esc(label)}</span>
+    b.innerHTML = `<span class="su-badge" style="font-size:${size}" aria-hidden="true">${esc(label)}</span>
       <span class="su-text"><b>${esc(name || label)}</b><small>${esc(role)}</small></span>`;
     b.title = UI.teacher || isAdmin() ? 'Customise how Edu Studio looks for you' : 'Teacher sign in';
   }

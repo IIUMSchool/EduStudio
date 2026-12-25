@@ -161,7 +161,10 @@ export function makeSupabaseStore() {
   let admin = false, teacher = null, channel = null, channelNo = 0, timers = {};
   const failed = new Set();   // error callbacks of the staff-only tables
 
-  const docs = (t) => [...cache[t].values()].map((d) => ({ ...d }));
+  /** A past semester being looked at: { id, maps: { table: Map } }. It is shown in place of the normal tables, and nothing can be saved. */
+  let past = null;
+  const docs = (t) => [...((past && past.maps[t]) || cache[t]).values()].map((d) => ({ ...d }));
+  const openOnly = () => { if (past) throw new Error('You are looking at a past semester. Go back to the current one to make changes.'); };
   const emit = (t, fromCache = false) => { listeners[t].forEach((cb) => { try { cb(docs(t), fromCache); } catch (e) { console.error(e); } }); };
   const later = (t) => { if (timers[t]) return; timers[t] = setTimeout(() => { timers[t] = null; emit(t, false); }, 40); };
 
@@ -213,6 +216,7 @@ export function makeSupabaseStore() {
   /** Called after somebody signs in or out. */
   function readerChanged(before) {
     if (reader() === before) return;
+    if (past) store.closeSemester();
     [...PRIVATE, ...LIMITED].forEach((t) => {
       if (!listeners[t].size) return;
       cache[t] = new Map();
@@ -418,6 +422,7 @@ export function makeSupabaseStore() {
 
     /** ops: [{type:'set'|'merge'|'delete', col, id, data}] */
     async batch(ops, onProgress) {
+      if (ops.some((o) => o.col !== 'activity_log')) openOnly();
       const runs = [];
       ops.forEach((o) => {
         const teacher = o.type !== 'delete' && o.data && o.data.TeacherPass;
@@ -441,6 +446,7 @@ export function makeSupabaseStore() {
 
     /** Teachers enrol students in their own subjects. ops: [{id, sub, group|null}] */
     async enrol(ops, by, pass) {
+      openOnly();
       if (by) {
         for (let i = 0; i < ops.length; i += 200) {
           await rpc('teacher_enrol', { p_code: by, p_pass: pass, p_ops: ops.slice(i, i + 200).map((o) => ({ id: o.id, sub: o.sub, group: o.group, replace: o.replace || null })) });
@@ -470,24 +476,57 @@ export function makeSupabaseStore() {
 
     /* ----- relief (cover) records: always saved through checked database functions ----- */
     async reliefSave(items, by, pass) {
+      openOnly();
       await rpc('relief_save', { p_code: by || '', p_pass: pass || '', p_items: items.map((it) => ({ id: it.id, doc: it.doc })) });
       items.forEach((it) => applyLocal({ type: 'set', col: 'relief', id: it.id, data: { ...it.doc, By: by || 'Admin' } }));
       emit('relief', false);
     },
     async reliefDelete(ids, by, pass) {
+      openOnly();
       await rpc('relief_delete', { p_code: by || '', p_pass: pass || '', p_ids: ids });
       ids.forEach((id) => cache.relief.delete(id));
       emit('relief', false);
     },
 
     /* ----- attendance records (not public: read and written through checked database functions) ----- */
-    attSave(rows, by, pass) { return rpc('att_save', { p_code: by || '', p_pass: pass || '', p_rows: rows }); },
+    async attSave(rows, by, pass) { openOnly(); return rpc('att_save', { p_code: by || '', p_pass: pass || '', p_rows: rows }); },
     attDay(date, ids, by, pass) { return rpc('att_day', { p_code: by || '', p_pass: pass || '', p_date: date, p_ids: ids }); },
     attOverview(date, by, pass) { return rpc('att_overview', { p_code: by || '', p_pass: pass || '', p_date: date }); },
     attRange(from, to, session, by, pass) { return rpc('att_range', { p_code: by || '', p_pass: pass || '', p_from: from, p_to: to, p_session: session }); },
 
+    /* ----- semesters (update-v17.sql) ----- */
+    /** Shows a past semester instead of the running one, for reading only. */
+    async openSemester(id, by, pass) {
+      const data = await rpc('semester_read', { p_code: by || '', p_pass: pass || '', p_id: id });
+      const maps = {};
+      Object.keys(data).forEach((t) => {
+        if (!SPEC[t]) return;
+        maps[t] = new Map(data[t].map((row) => { const d = fromRow(t, row); return [d._id, d]; }));
+      });
+      const old = maps.settings || new Map();
+      maps.settings = new Map(cache.settings);   // today's logo and access, with the rules of that semester
+      ['curriculum', 'marks'].forEach((k) => { if (old.has(k)) maps.settings.set(k, old.get(k)); else maps.settings.delete(k); });
+      past = { id, maps };
+      Object.keys(maps).forEach((t) => emit(t, false));
+    },
+    closeSemester() {
+      if (!past) return;
+      const tables = Object.keys(past.maps);
+      past = null;
+      tables.forEach((t) => emit(t, false));
+    },
+    pastSemester: () => (past ? past.id : ''),
+    async semesterStart(p) { openOnly(); const r = await rpc('semester_start', { p }); await store.refresh(); return r; },
+    async semesterUndo() { openOnly(); const r = await rpc('semester_undo', {}); await store.refresh(); return r; },
+    async teacherReplace(p) { openOnly(); const r = await rpc('teacher_replace', { p }); await store.refresh(); return r; },
+
+    /* ----- personal look (colour, light or dark, font): only its owner can read it ----- */
+    prefsGet(by, pass) { return rpc('prefs_get', { p_code: by || '', p_pass: pass || '' }); },
+    prefsSave(data, by, pass) { return rpc('prefs_save', { p_code: by || '', p_pass: pass || '', p_data: data }); },
+
     /* ----- sports and COCU (house, club / society, sports, uniform body) ----- */
     async cocuSave(rows, by, pass) {
+      openOnly();
       const n = await rpc('cocu_save', { p_code: by || '', p_pass: pass || '', p_rows: rows });
       rows.forEach((r) => {
         const cur = cache.students.get(r.id);
@@ -500,6 +539,7 @@ export function makeSupabaseStore() {
 
     /* ----- a teacher's own subject colours (a checked database function; the admin writes the settings row directly) ----- */
     async tcolorsSave(map, by, pass) {
+      openOnly();
       const n = await rpc('teacher_colors_save', { p_code: by || '', p_pass: pass || '', p_colors: map });
       const cur = cache.settings.get('tcolors') || { _id: 'tcolors' };
       cache.settings.set('tcolors', { ...cur, [by]: { ...map } });
@@ -603,7 +643,7 @@ export function makeSupabaseStore() {
           if (user && !isAdmin && ((user.app_metadata && user.app_metadata.providers) || []).includes('azure')) {
             const { data, error } = await supabase.rpc('staff_microsoft_me');
             if (error) ms = { email: '', code: '', missing: error.code === 'PGRST202', failed: true };
-            else if (data && data.email) ms = { email: data.email, code: data.code || '' };
+            else if (data && data.email) ms = { email: data.email, code: data.code || '', left: !!data.left };
           }
           store.setAdmin(isAdmin);
           cb(user, isAdmin, ms, unsure);

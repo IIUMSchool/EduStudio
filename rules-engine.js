@@ -326,6 +326,22 @@ export function subjectGradeState(sub, grade) {
   return known ? 'none' : 'choice';
 }
 
+/** The subject fields that record a table of grade states (explicit GradeSetup plus synced legacy fields). */
+export function subjectFieldsFromStates(sub, states, grades = [7, 8, 9, 10, 11]) {
+  const GradeSetup = {};
+  const OfferedGrades = [];
+  const CoreOn = [], CoreOff = [];
+  grades.forEach((g) => {
+    const want = states[g] || 'none';
+    GradeSetup[String(g)] = want;
+    if (want !== 'none') OfferedGrades.push(g);
+    const base = baseCoreStateFor(sub, g);
+    if (want === 'core' && base !== 'core') CoreOn.push(g);
+    else if ((want === 'choice' || want === 'none') && (base === 'core' || base.startsWith('stream:'))) CoreOff.push(g);
+  });
+  return { GradeSetup, OfferedGrades, OfferedSet: true, CoreOn, CoreOff };
+}
+
 /** Human-readable label for a grade state value ('none' | 'core' | 'stream:<Name>' | 'choice'). */
 export function gradeStateLabel(state) {
   if (state === 'none') return 'Not offered';

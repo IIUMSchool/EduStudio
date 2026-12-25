@@ -143,6 +143,8 @@ function installAttendance(api) {
   const monthTitle = () => { const [y, m] = A.month.split('-').map(Number); return y ? `${MONTHS[m - 1]} ${y}` : ''; };
   /** Semester heading worked out from the chosen month (August to December = Semester 1). */
   const autoSemester = () => {
+    const named = api.semesterNameOn && api.semesterNameOn(`${A.month}-15`);
+    if (named) return named.toUpperCase();
     const [y, m] = A.month.split('-').map(Number);
     if (!y) return '';
     return m >= 7 ? `SEMESTER 1 ${y}-${y + 1}` : `SEMESTER 2 ${y - 1}-${y}`;

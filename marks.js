@@ -3,6 +3,7 @@
    Marks are private: the public cannot read them (the marks functions in the database decide who may). */
 import { supabase, IS_CONFIGURED, LOAD_ERROR, MS_PASS, AUTH_ERROR } from './supabase-config.js';
 import { normaliseConfig, pct, gradeFor, mean, subjectResult, stats, distribution, rankMap, fmt, parseCell } from './marks-engine.js';
+import { openLookPicker, followLook } from './look.js';
 import { barChart, groupedBar, lineChart, compareBars, downloadSvgAsPng, PALETTE } from './marks-charts.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -17,7 +18,7 @@ const DEFAULT_SCHOOL_SUB = 'IIUM SCHOOLS SDN BHD, KL, WILAYAH PERSEKUTUAN';
 /* ---------- state ---------- */
 const S = {
   staff: [], classes: [], subjects: new Map(), students: [], stuById: new Map(), assigns: [], assess: [],
-  cfg: normaliseConfig(null), brand: {}, marks: new Map(), loaded: new Set(), me: null, tab: 'mine', ready: false
+  cfg: normaliseConfig(null), brand: {}, sem: '', semesters: {}, marks: new Map(), loaded: new Set(), me: null, tab: 'mine', ready: false
 };
 const V = {
   mine: { teacher: '', open: null, term: '', dirty: new Map() },
@@ -127,22 +128,41 @@ async function loadRef() {
     fetchAll('classes', 'class_id,grade,stream', 'class_id'),
     fetchAll('subjects', 'subject_id,name,whole_grade', 'subject_id'),
     fetchAll('teaching_assignments', 'id,teacher_code,subject_id,grade,class,group_code', 'id', (q) => q.eq('removed', false)),
-    fetchAll('assessments', 'id,subject_id,grade,name,type,max_mark,term,assess_date,created_by,created_at', 'created_at'),
+    fetchAll('assessments', '*', 'created_at'),
     fetchAll('settings', 'id,data', 'id')
   ]);
+  const set = new Map(settings.map((r) => [r.id, r.data || {}]));
+  S.brand = set.get('branding') || {};
+  S.appCfg = set.get('app') || {};
+  S.semesters = set.get('semesters') || {};
+  S.sem = '';
+  useRef({ staff, classes, subjects, assigns, assess: assess.filter((a) => !a.semester), cfg: set.get('marks') });
+}
+/** Puts one semester on screen: the running one, or a closed one. */
+function useRef({ staff, classes, subjects, assigns, assess, cfg }) {
+  S.marks.clear(); S.loaded.clear(); V.mine.open = null; V.mine.dirty.clear();
   S.staff = staff;
   S.classes = classes;
   S.subjects = new Map(subjects.map((s) => [s.subject_id, { id: s.subject_id, name: s.name, whole: !!s.whole_grade }]));
   S.assigns = assigns.filter((a) => a.grade !== null).map((a) => ({ id: a.id, teacher: a.teacher_code, subject: a.subject_id, grade: a.grade, cls: a.class || '', group: a.group_code || '' }));
   S.assess = assess.map((a) => ({ ...a, max_mark: Number(a.max_mark) }));
-  const set = new Map(settings.map((r) => [r.id, r.data || {}]));
-  S.cfg = normaliseConfig(set.get('marks'));
-  S.brand = set.get('branding') || {};
-  S.appCfg = set.get('app') || {};
+  S.cfg = normaliseConfig(cfg);
 }
+/** Opens a closed semester (reading only), or goes back to the running one with ''. */
+async function openSemester(id) {
+  if (!id) { await loadRef(); await loadStudents(); return; }
+  const d = await rpc('semester_read', { p_id: id });
+  useRef({
+    staff: d.staff || [], classes: d.classes || [], subjects: d.subjects || [], assigns: (d.teaching_assignments || []).filter((a) => !a.removed),
+    assess: d.assessments || [], cfg: ((d.settings || []).find((x) => x.id === 'marks') || {}).data
+  });
+  S.sem = id;
+  setStudents(d.students || []);
+}
+const semesterName = (id) => { const x = ((S.semesters.Past || []).find((p) => p.id === id)) || S.semesters.Current || {}; return x.name || ''; };
 /** The student list is for signed-in staff only, so it is read after signing in and dropped after signing out. */
 async function loadStudents() {
-  const cols = 'student_id,name,gender,class,grade,enrolled_subjects';
+  const cols = 'student_id,name,gender,class,grade,enrolled_subjects,extra';
   let students = [];
   if (isAdmin()) students = await fetchAll('students', cols, 'student_id');
   else if (S.me) {
@@ -154,7 +174,11 @@ async function loadStudents() {
       if (!data || data.length < 1000) break;
     }
   }
-  S.students = students.map((s) => ({ id: s.student_id, name: s.name, gender: s.gender, cls: s.class || '', grade: s.grade, enrolled: s.enrolled_subjects || {} }))
+  setStudents(students);
+}
+function setStudents(list) {
+  const from = S.sem ? '9999' : (S.semesters.Current || {}).from || '';   // people who left before this semester are not listed
+  S.students = list.filter((s) => { const x = s.extra || {}; return !x.Status || (S.sem && (x.StatusDate || '') > from); }).map((s) => ({ id: s.student_id, name: s.name, gender: s.gender, cls: s.class || '', grade: s.grade, enrolled: s.enrolled_subjects || {} }))
     .sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
   S.stuById = new Map(S.students.map((s) => [s.id, s]));
 }
@@ -162,7 +186,7 @@ async function loadStudents() {
 async function ensureMarks(grades, force = false) {
   const need = [...new Set(grades)].filter((g) => g !== null && g !== undefined && (force || !S.loaded.has(g)));
   await Promise.all(need.map(async (g) => {
-    const rows = await rpc('marks_fetch', { p_grade: g });
+    const rows = S.sem ? await rpc('semester_marks', { p_id: S.sem, p_grade: g }) : await rpc('marks_fetch', { p_grade: g });
     for (const a of S.assess) if (a.grade === g) S.marks.delete(a.id);
     for (const [aid, sid, score, ab] of rows) {
       let m = S.marks.get(aid);
@@ -209,7 +233,7 @@ function myUnits() {
   else if (V.mine.teacher) list = list.filter((a) => a.teacher === V.mine.teacher);
   return list.slice().sort((a, b) => a.grade - b.grade || subjName(a.subject).localeCompare(subjName(b.subject)) || unitLabel(a).localeCompare(unitLabel(b)));
 }
-const canEditUnit = (a) => !!S.me && (isAdmin() || a.teacher === S.me.code);
+const canEditUnit = (a) => !!S.me && !S.sem && (isAdmin() || a.teacher === S.me.code);
 
 /* ---------- sign in ---------- */
 function loadSavedTeacher() {
@@ -256,11 +280,12 @@ function renderAuth() {
   $('#btn-teacher').hidden = !!S.me;
   $('#btn-signin').hidden = !!S.me;
   $('#btn-signout').hidden = !S.me;
+  if (S.ready) followLook(S.me ? (isAdmin() ? 'admin' : S.me.code) : '', { get: () => rpc('prefs_get'), save: (d) => rpc('prefs_save', { p_data: d }) });
 }
 async function signOut() {
   try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignore */ }
   const wasAdmin = isAdmin() || !!(S.me && S.me.pass === MS_PASS);
-  S.me = null; S.students = []; S.stuById = new Map(); S.marks.clear(); S.loaded.clear(); V.mine.open = null; V.mine.dirty.clear();
+  S.me = null; if (S.sem) { try { await loadRef(); } catch (e) { /* offline */ } $('#banner').hidden = true; } S.students = []; S.stuById = new Map(); S.marks.clear(); S.loaded.clear(); V.mine.open = null; V.mine.dirty.clear();
   if (wasAdmin) { try { await supabase.auth.signOut(); } catch (e) { /* ignore */ } }
   renderAuth(); buildTabs(); render();
 }
@@ -273,12 +298,25 @@ async function afterSignIn() {
 /* ---------- tabs ---------- */
 function tabList() {
   const t = [['mine', 'My classes'], ['analysis', 'Analysis'], ['slips', 'Slips']];
-  if (isAdmin()) t.push(['setup', 'Setup']);
+  if (isAdmin() && !S.sem) t.push(['setup', 'Setup']);
   return t;
+}
+function semPick() {
+  const past = S.semesters.Past || [];
+  if (!past.length) return '';
+  return `<select class="cell-input sem-pick" id="sem-pick" aria-label="Semester">${opts([{ value: '', label: semesterName('') || 'This semester' }, ...past.map((p) => ({ value: p.id, label: p.name }))], S.sem)}</select>`;
+}
+async function pickSemester(id) {
+  if (V.mine.dirty.size && !(await confirmBox('You have unsaved marks. Leave without saving?', 'Leave'))) { buildTabs(); return; }
+  $('#main').innerHTML = '<p class="muted">Loading...</p>';
+  try { await openSemester(id); } catch (e) { toast('Could not open that semester: ' + e.message, 'error', 7000); }
+  if (S.sem && S.tab === 'setup') S.tab = 'mine';
+  const b = $('#banner'); b.hidden = !S.sem; b.className = S.sem ? 'past-bar' : 'banner banner-warn'; b.textContent = S.sem ? `${semesterName(S.sem)} is closed. You can look, not change.` : '';
+  buildTabs(); render();
 }
 function buildTabs() {
   const nav = $('#tabs');
-  nav.innerHTML = S.me ? tabList().map(([id, l]) => `<button class="tab" role="tab" type="button" data-tab="${id}" aria-selected="${S.tab === id}">${esc(l)}</button>`).join('') : '';
+  nav.innerHTML = S.me ? tabList().map(([id, l]) => `<button class="tab" role="tab" type="button" data-tab="${id}" aria-selected="${S.tab === id}">${esc(l)}</button>`).join('') + semPick() : '';
   nav.hidden = !S.me;
 }
 async function setTab(id) {
@@ -378,7 +416,7 @@ function renderGrid(token) {
     <div class="toolbar">
       <select class="cell-input" id="grid-term" aria-label="Term">${opts(S.cfg.Terms, V.mine.term, 'All terms')}</select>
       ${edit ? '<button class="btn btn-primary" type="button" data-act="add-assess">+ Assessment</button>' : ''}
-      ${edit ? '<button class="btn btn-primary" type="button" data-act="save" id="btn-save" disabled>Save</button>' : '<span class="muted small">View only. This class belongs to another teacher.</span>'}
+      ${edit ? '<button class="btn btn-primary" type="button" data-act="save" id="btn-save" disabled>Save</button>' : `<span class="muted small">View only. ${S.sem ? 'This semester is closed.' : 'This class belongs to another teacher.'}</span>`}
       <button class="btn" type="button" data-act="grid-csv">CSV</button><button class="btn" type="button" data-act="grid-print">Print / PDF</button>
       <span class="muted small" id="dirty-note"></span></div>
     <p class="mk-note">Type raw marks. Use AB for absent. You can paste a column from Excel. Final % uses the weights in Setup.</p>
@@ -472,7 +510,7 @@ function assessmentDialog(existing) {
   const c = gridCtx();
   const u = c.u;
   const a = existing || { id: uid(), subject_id: u.subject, grade: u.grade, name: '', type: S.cfg.Types[0] ? S.cfg.Types[0].name : '', max_mark: 100, term: V.mine.term, assess_date: '' };
-  const canChange = !existing || isAdmin() || a.created_by === S.me.code;
+  const canChange = !S.sem && (!existing || isAdmin() || a.created_by === S.me.code);
   const used = existing ? [...(S.marks.get(a.id) || new Map()).values()].length : 0;
   openModal({
     title: existing ? 'Edit assessment' : 'New assessment',
@@ -786,19 +824,8 @@ async function saveSetup() {
 
 /* ---------- events ---------- */
 function openThemePicker() {
-  const T = window.IISMTheme;
-  if (!T) return;
-  const cur = T.get();
-  openModal({
-    title: 'Your favourite colour',
-    body: `<div class="swatch-row">${T.PRESETS.map((p) => `<button type="button" class="swatch ${p.hex.toLowerCase() === cur.toLowerCase() ? 'on' : ''}" style="background:${p.hex}" data-hex="${p.hex}" title="${esc(p.name)}" aria-label="${esc(p.name)}"></button>`).join('')}</div>
-      <div class="form-grid"><div><label class="lbl" for="th-custom">Any other colour</label><input type="color" id="th-custom" class="color-input" value="${esc(cur)}"></div></div>`,
-    footer: [{ label: 'Reset to default', onClick: () => { T.set(T.DEFAULT); } }, { label: 'Done', kind: 'primary' }],
-    onOpen: (api) => {
-      api.el.addEventListener('click', (e) => { const b = e.target.closest('[data-hex]'); if (!b) return; T.set(b.dataset.hex); $('#th-custom', api.el).value = b.dataset.hex; $$('.swatch', api.el).forEach((x) => x.classList.toggle('on', x === b)); });
-      $('#th-custom', api.el).addEventListener('input', (e) => T.set(e.target.value));
-    }
-  });
+  const a = S.appCfg || {};
+  openLookPicker(openModal, { f: a.Font || window.IISMTheme.DEFAULT_FONT, s: a.FontSize || 'm' }, !!S.me);
 }
 const ACTIONS = {
   'teacher-login': () => microsoftLogin(),
@@ -836,6 +863,7 @@ async function adminLogin() {
 }
 function bind() {
   const main = $('#main');
+  $('#tabs').addEventListener('change', (e) => { if (e.target.id === 'sem-pick') pickSemester(e.target.value); });
   document.addEventListener('click', (e) => {
     const t = e.target.closest('[data-tab]');
     if (t && t.closest('#tabs')) { setTab(t.dataset.tab); return; }
@@ -900,7 +928,7 @@ function bind() {
   $('#btn-refresh').addEventListener('click', async () => {
     if (V.mine.dirty.size && !(await confirmBox('Unsaved marks will be lost. Refresh anyway?', 'Refresh'))) return;
     V.mine.dirty.clear();
-    try { await loadRef(); await loadStudents(); S.loaded.clear(); S.marks.clear(); toast('Refreshed', 'success'); } catch (e) { toast(e.message, 'error'); }
+    try { await openSemester(S.sem); toast('Refreshed', 'success'); } catch (e) { toast(e.message, 'error'); }
     render();
   });
   window.addEventListener('beforeunload', (e) => { if (V.mine.dirty.size) { e.preventDefault(); e.returnValue = ''; } });
@@ -921,6 +949,7 @@ async function init() {
     banner.hidden = false; banner.textContent = 'Could not load data: ' + (e.message || e);
   }
   S.ready = true;
+  followLook('');
   renderAuth(); buildTabs(); render();
   if (S.msNote) toast(S.msNote, 'error', 12000);
   if (AUTH_ERROR) { toast('Sign-in did not work: ' + AUTH_ERROR, 'error', 15000); history.replaceState(null, '', location.pathname); }
