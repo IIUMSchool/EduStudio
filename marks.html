@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Edu Studio - Marks</title>
+  <meta name="description" content="Edu Studio - marks and analysis">
+  <meta name="theme-color" content="#302923">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="marks.css">
+  <script src="theme.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8.5 7h7M8.5 11h5"/></svg></span>
+      <div><h1>Marks</h1></div>
+    </div>
+    <div class="topbar-right">
+      <a class="btn" href="index.html">Edu Studio</a>
+      <span class="user-chip" id="user-chip" hidden></span>
+      <button class="btn" id="btn-refresh" type="button">Refresh</button>
+      <button class="btn" id="btn-theme" type="button">Customise</button>
+      <button class="btn btn-primary" id="btn-teacher" type="button">Teacher sign in</button>
+      <button class="btn btn-sm" id="btn-signin" type="button">Admin</button>
+      <button class="btn" id="btn-signout" type="button" hidden>Sign out</button>
+      <button class="icon-btn mode-btn" id="btn-mode" type="button" aria-label="Switch light and dark mode" title="Light / dark"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
+    </div>
+  </header>
+
+  <div class="banner banner-warn" id="banner" hidden></div>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Sections"></nav>
+  <main id="main" class="main" tabindex="-1"></main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <div id="print-root" aria-hidden="true"></div>
+
+  <noscript><p class="banner banner-warn">This page needs JavaScript.</p></noscript>
+  <script type="module" src="marks.js"></script>
+</body>
+</html>

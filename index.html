@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Edu Studio</title>
+  <meta name="description" content="Edu Studio - school management">
+  <meta name="theme-color" content="#302923">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Edu Studio">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar" id="topbar">
+    <div class="topbar-left">
+      <button class="icon-btn menu-btn" id="btn-menu" type="button" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8.5 7h7M8.5 11h5"/></svg></span>
+        <h1>Edu Studio</h1>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="pill" id="conn-pill">Connecting&hellip;</span>
+      <span class="user-chip" id="user-chip" hidden></span>
+      <button class="btn btn-sm top-signin" id="btn-top-signin" type="button" hidden>Teacher sign in</button>
+      <button class="icon-btn" id="btn-bell" type="button" aria-label="Notifications" title="Notifications" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z"/><path d="M10 21h4"/></svg><span class="bell-dot" id="bell-dot" hidden>0</span></button>
+      <button class="icon-btn" id="btn-feedback" type="button" aria-label="Send feedback" title="Send feedback" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/></svg></button>
+      <button class="icon-btn mode-btn" id="btn-mode" type="button" aria-label="Switch light and dark mode" title="Light / dark"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
+    </div>
+  </header>
+
+  <div class="banner banner-warn" id="demo-banner" hidden></div>
+  <div id="notice-bar" class="notice-bar" aria-live="polite"></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Menu">
+      <button class="side-user" id="side-user" type="button" hidden aria-label="Your profile and look"></button>
+      <nav class="side-nav" id="tabs" role="tablist" aria-label="Sections"></nav>
+      <div class="side-account">
+        <a class="side-link" id="link-marks" href="marks.html"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Marks</span></a>
+        <button class="side-link" id="btn-teacher" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Teacher sign in</span></button>
+        <button class="side-link" id="btn-signin" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg><span>Admin sign in</span></button>
+        <button class="side-link" id="btn-signout" type="button" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M16 8l4 4-4 4M20 12H9"/></svg><span>Sign out</span></button>
+        <button class="side-link" id="btn-theme" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="9" cy="10" r="1"/><circle cx="14" cy="9" r="1"/><circle cx="15" cy="14" r="1"/></svg><span>Customise</span></button>
+        <button class="side-link" id="btn-tour" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M10 9l5 3-5 3z"/></svg><span>Demo walkthrough</span></button>
+        <button class="side-link" id="btn-refresh" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg><span>Refresh</span></button>
+        <button class="side-link" id="btn-install" type="button" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Install</span></button>
+      </div>
+    </aside>
+    <div class="sb-backdrop" id="sb-backdrop"></div>
+
+  <main id="main" class="main" tabindex="-1">
+    <section class="view" id="view-home" data-view="home"></section>
+    <section class="view" id="view-dashboard" data-view="dashboard" hidden></section>
+    <section class="view" id="view-students" data-view="students" hidden></section>
+    <section class="view" id="view-teachers" data-view="teachers" hidden></section>
+    <section class="view" id="view-staff" data-view="staff" hidden></section>
+    <section class="view" id="view-homeroom" data-view="homeroom" hidden></section>
+    <section class="view" id="view-mysubjects" data-view="mysubjects" hidden></section>
+    <section class="view" id="view-classes" data-view="classes" hidden></section>
+    <section class="view" id="view-subjects" data-view="subjects" hidden></section>
+    <section class="view" id="view-timetable" data-view="timetable" hidden></section>
+    <section class="view" id="view-attendance" data-view="attendance" hidden></section>
+    <section class="view" id="view-relief" data-view="relief" hidden></section>
+    <section class="view" id="view-calendar" data-view="calendar" hidden></section>
+    <section class="view" id="view-exams" data-view="exams" hidden></section>
+    <section class="view" id="view-exports" data-view="exports" hidden></section>
+    <section class="view" id="view-audit" data-view="audit" hidden></section>
+    <section class="view" id="view-activity" data-view="activity" hidden></section>
+    <section class="view" id="view-cocu" data-view="cocu" hidden></section>
+    <section class="view" id="view-notices" data-view="notices" hidden></section>
+    <section class="view" id="view-access" data-view="access" hidden></section>
+    <section class="view" id="view-settings" data-view="settings" hidden></section>
+  </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <div id="print-root" aria-hidden="true"></div>
+
+  <noscript><p class="banner banner-warn">This app needs JavaScript.</p></noscript>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
