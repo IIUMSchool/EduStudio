@@ -822,7 +822,7 @@ export function installV8(api) {
       if (has('students')) st.push({ title: 'Students', text: 'Search any student, filter by class, and open a student to see their subjects.', sel: tab('students'), menu: true });
       if (has('teachers')) st.push({ title: 'Teachers', text: 'Every teacher with their subjects, classes and homeroom.', sel: tab('teachers'), menu: true });
       if (has('calendar')) st.push({ title: 'Calendar', text: 'School days, holidays and events.', sel: tab('calendar'), menu: true });
-      st.push({ title: 'Teachers sign in here', text: 'Teachers sign in with their short name and passcode to see their timetable, take attendance and manage their subjects.', sel: '#btn-top-signin' });
+      st.push({ title: 'Teachers sign in here', text: 'Teachers and staff sign in with their school Microsoft account to see their timetable, take attendance and manage their subjects.', sel: '#btn-top-signin' });
     } else if (lvl === 'admin') {
       if (has('dashboard')) st.push({ title: 'Dashboard', text: 'Problems to fix, workloads and a quick picture of the school.', sel: tab('dashboard'), menu: true });
       if (has('subjects')) st.push({ title: 'Subjects and assignments', text: 'Use Subject setup to choose, for each grade, which subjects are core, and how each is taught (whole class or subject block).', sel: tab('subjects'), menu: true });

@@ -1,6 +1,6 @@
 # Edu Studio (Supabase)
 
-Vanilla HTML, CSS and JavaScript app for GitHub Pages. Data lives in Supabase (Postgres) with Google sign-in for the admin and a passcode for teachers.
+Vanilla HTML, CSS and JavaScript app for GitHub Pages. Data lives in Supabase (Postgres) with Google sign-in for the admin and Microsoft sign-in for teachers and staff.
 
 ## Files
 
@@ -25,8 +25,7 @@ Follow `SETUP-GUIDE.md`. In short: create a project, run `schema.sql`, enable Go
 
 - Visitors: view teachers, calendar and the exam schedule. Student records need a sign-in (run `update-v12.sql` once).
 - Students: `student.html`, with their student ID. They see only their own timetable, subjects and exams, never marks or attendance (run `update-v14.sql` once). The admin opens or closes it in Settings.
-- Teachers: sign in with teacher code and TeacherID. They manage their own subjects, timetable, attendance and enrolments. TeacherIDs and birth dates are not publicly readable.
-- Teachers can also use "Sign in with Microsoft" (run `update-v13.sql` once; the Azure provider must be on in Supabase). The first time, they connect the account with their code and TeacherID. The admin sees and removes connections in Access > Microsoft accounts.
+- Teachers and staff: Microsoft sign-in only (run `update-v16.sql` once; the Azure provider must be on in Supabase). The admin connects school emails in Access > Microsoft accounts, or a person whose email is on the list connects once with their code and TeacherID. They manage their own subjects, timetable, attendance and enrolments. TeacherIDs and birth dates are not publicly readable.
 - Admin: Google sign-in with the email in `schema.sql` and `supabase-config.js`. Full editing, import, backup and activity log.
 
 ## Notes
@@ -43,7 +42,7 @@ Upload the new app files first, then run any new `update-vNN.sql` once in Supaba
 ## Marks (side app)
 
 1. Open `marks.html` (or tap Marks in the top bar).
-2. Teachers sign in with the same code and passcode. They key in raw marks for their own class or group only. Every signed-in teacher can use Analysis and Slips.
+2. Teachers sign in with the same Microsoft account. They key in raw marks for their own class or group only. Every signed-in teacher can use Analysis and Slips.
 3. Admin sets assessment types, weights, grade ranges, pass mark and terms in Marks > Setup.
 
 Marks are private: the public cannot read them.

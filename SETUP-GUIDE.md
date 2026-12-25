@@ -141,10 +141,10 @@ Optional check for live updates: open **Database**, then **Publications**, then 
 
 ## Part 8. Teachers
 
-1. Press **Teacher sign in**.
-2. Choose the teacher code and enter the teacher's **TeacherID** (for example `ABCD1234`) as the passcode. Keep **Keep me signed in** ticked to stay signed in on that device.
+1. As admin, open **Access**, then **Microsoft accounts**, and connect each school email to its code.
+2. The teacher presses **Teacher sign in** and chooses their school Microsoft account. They stay signed in until they press **Sign out**.
 3. Teachers see **My subjects** and **My timetable**. They can only change their own subjects, timetable and the students enrolled in their own subjects.
-4. The TeacherID passcode is a light gate for a school setting. Teachers never need a Google account.
+4. Teachers and staff have no other way to sign in. Only the admin uses Google.
 
 ---
 

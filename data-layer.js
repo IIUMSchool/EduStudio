@@ -179,7 +179,7 @@ export function makeSupabaseStore() {
   /** Who is reading: a change of person means the staff-only tables are read again (or emptied). */
   const reader = () => (admin ? 'admin' : teacher ? `${teacher.code}\u0000${teacher.pass}` : '');
 
-  /** Teachers have no database account, so the student list comes from a function that checks their passcode. */
+  /** Teachers have no database account, so the student list comes from a function that checks their sign-in. */
   async function fetchStudents() {
     if (admin) return fetchAll('students', SPEC.students.pk);
     const out = [];
@@ -571,6 +571,11 @@ export function makeSupabaseStore() {
       const { data, error } = await supabase.from('staff_logins').select('*').order('teacher_code');
       if (error) throw wrapErr(error);
       return data.map((r) => ({ code: r.teacher_code, email: r.email, at: r.linked_at }));
+    },
+    /** Admin: connects a school email to a teacher code. */
+    async msAdd(code, email) {
+      const { error } = await supabase.from('staff_logins').insert({ teacher_code: code, email });
+      if (error) throw wrapErr(error);
     },
     async msRemove(code) {
       const { error } = await supabase.from('staff_logins').delete().eq('teacher_code', code);

@@ -269,10 +269,7 @@ function makeMemoryStore() {
       });
       notify(COL.students);
     },
-    async teacherLogin(code, pass) {
-      const s = mem[COL.staff].get(code);
-      return !!(s && s.TeacherID && String(s.TeacherID).trim().toLowerCase() === String(pass).trim().toLowerCase());
-    },
+    async teacherLogin() { return false; },
     async refresh() { /* nothing to reload in demo mode */ },
     async attSave(rows, by) { rows.forEach((r) => { const k = [r.d, r.p, r.s, r.i].join('|'); if (!r.st) att.delete(k); else att.set(k, { ...r, by: by || 'Admin' }); }); return rows.length; },
     async attDay(date, ids) { const set = new Set(ids); return [...att.values()].filter((r) => r.d === date && set.has(r.i)).map((r) => ({ p: r.p, s: r.s, i: r.i, st: r.st, by: r.by })); },
@@ -352,7 +349,7 @@ const UI = {
   pendingTab: null,
   user: null,
   savedTeacher: null,
-  teacher: null,        // { code, pass } after a teacher signs in with their passcode
+  teacher: null,        // { code, pass } after a teacher signs in with Microsoft (pass is always MS_PASS)
   admin: false,
   demoAdmin: false,
   loaded: new Set(),
@@ -415,7 +412,7 @@ function explainWriteError(e) {
   const code = e && e.code ? String(e.code) : '';
   if (code.includes('permission-denied')) {
     toast(!isAdmin() && UI.teacher
-      ? 'Not allowed. Sign in again with your passcode.'
+      ? 'Not allowed. Sign in again with Microsoft.'
       : 'Not allowed. Sign in again as admin, and check the admin email in schema.sql.', 'error', 7000);
   } else if (!e || !e.handled) {
     toast('Save failed: ' + (e && e.message ? e.message : e), 'error', 7000);
@@ -457,47 +454,47 @@ function logActivity(action, summary, extra = {}) {
   } catch (e) { /* ignored */ }
 }
 
-/* ---------- teacher passcode sign-in and teacher writes ---------- */
+/* ---------- teacher sign-in and teacher writes ---------- */
 
-/* A teacher signs in with their TeacherCode and their TeacherID as the passcode.
-   The database checks the passcode on every teacher save and limits it to that teacher's own records. */
+/* Teachers and staff sign in with Microsoft only. The admin or a one-time step links the account to a TeacherCode.
+   The database checks the sign-in on every teacher save and limits it to that teacher's own records. */
 const TEACHER_KEY = 'iism.teacher';
 
-/** Returns the passcode when it is right, otherwise ''. */
-async function checkTeacherLogin(code, typed) {
-  const pass = String(typed == null ? '' : typed).trim();
-  if (!code || !pass) return '';
-  return (await store.teacherLogin(code, pass)) ? pass : '';
-}
-
-/** The teacher sign-in is kept on the device (localStorage) until the teacher taps Sign out, so it survives closing the app.
-    Choosing "Keep me signed in" off keeps it for this browser session only. */
-function saveTeacherLogin(keep = true) {
+/** The sign-in is remembered on this device until the teacher taps Sign out. */
+function saveTeacherLogin() {
   try {
-    localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY);
-    if (UI.teacher) (keep ? localStorage : sessionStorage).setItem(TEACHER_KEY, JSON.stringify({ code: UI.teacher.code, pass: UI.teacher.pass, at: Date.now() }));
+    sessionStorage.removeItem(TEACHER_KEY);
+    localStorage.setItem(TEACHER_KEY, JSON.stringify({ code: UI.teacher.code, pass: MS_PASS, at: Date.now() }));
   } catch (e) { /* storage blocked */ }
+}
+function forgetTeacherLogin() {
+  try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignored */ }
 }
 
 /** Reads the remembered sign-in and applies it at once, so the teacher is signed in on the first screen even before the staff list arrives. */
 function loadSavedTeacher() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(TEACHER_KEY) || sessionStorage.getItem(TEACHER_KEY) || 'null'); } catch (e) { saved = null; }
-  UI.savedTeacher = saved && saved.code && saved.pass ? saved : null;
-  if (UI.savedTeacher) UI.teacher = { code: UI.savedTeacher.code, pass: String(UI.savedTeacher.pass) };
+  if (saved && saved.pass !== MS_PASS) {   // signed in with a TeacherID before Microsoft became the only way
+    forgetTeacherLogin();
+    saved = null;
+    toast('Teachers and staff now sign in with Microsoft. Press Teacher sign in.', 'info', 12000);
+  }
+  UI.savedTeacher = saved && saved.code ? saved : null;
+  if (UI.savedTeacher) UI.teacher = { code: UI.savedTeacher.code, pass: MS_PASS };
   syncTeacher();
 }
 
-/** Checks the remembered sign-in once; signs the teacher out only when the database says the passcode is wrong. */
+/** Checks the remembered sign-in once; signs the teacher out only when the database says it is no longer valid. */
 async function verifyTeacher() {
   const saved = UI.savedTeacher;
   if (!saved) return;
   UI.savedTeacher = null;
   try {
-    if (!(await checkTeacherLogin(saved.code, saved.pass))) {
+    if (!(await store.teacherLogin(saved.code, MS_PASS))) {
       UI.teacher = null;
       syncTeacher();
-      try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignored */ }
+      forgetTeacherLogin();
       toast('Saved sign-in is no longer valid. Sign in again.', 'info');
       renderAuth();
       UI.built.forEach((v) => UI.stale.add(v));
@@ -509,14 +506,11 @@ async function verifyTeacher() {
 function logoutTeacher() {
   UI.teacher = null;
   syncTeacher();
-  saveTeacherLogin();
-  try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignored */ }
+  forgetTeacherLogin();
   renderAuth();
   UI.built.forEach((v) => UI.stale.add(v));
   refreshView(UI.tab);
 }
-
-const MS_LOGO = '<svg viewBox="0 0 21 21" width="16" height="16" aria-hidden="true"><path fill="#f25022" d="M0 0h10v10H0z"/><path fill="#7fba00" d="M11 0h10v10H11z"/><path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/></svg>';
 
 /** Goes to the Microsoft sign-in page. The person comes back here signed in (see initAuth). */
 async function signInMicrosoft() {
@@ -535,7 +529,7 @@ function enterMicrosoft(code) {
   UI.savedTeacher = null;
   UI.teacher = { code, pass: MS_PASS };
   syncTeacher();
-  saveTeacherLogin(true);
+  saveTeacherLogin();
   if (fresh) { logActivity('login', `${code} signed in with Microsoft`); toast(`Signed in: ${fullName(code)}`, 'success'); }
 }
 
@@ -582,9 +576,36 @@ async function openMicrosoftList() {
   const html = () => (list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Code</th><th>Name</th><th>Microsoft account</th><th></th></tr></thead><tbody>${list.map((r) => `<tr><td><b>${esc(r.code)}</b></td><td>${esc(fullName(r.code))}</td><td>${esc(r.email)}</td><td class="actions"><button type="button" class="btn btn-sm btn-danger-ghost" data-msdel="${esc(r.code)}">Remove</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nobody has connected a Microsoft account yet.</p>');
   openModal({
     title: 'Microsoft accounts', wide: true,
-    body: `<p class="muted small">Teachers connect their own account the first time they sign in with Microsoft. Remove a wrong one here; the teacher can then connect again.</p><div id="ms-rows">${html()}</div>`,
+    body: `<p class="muted small">Teachers and staff sign in with Microsoft only. Connect a school email to a code here, or remove a wrong one.</p>
+      <div class="toolbar"><select id="ms-code" class="cell-input" aria-label="Code"></select>
+        <input id="ms-email" class="cell-input grow" type="email" autocomplete="off" placeholder="School email" aria-label="School email">
+        <button type="button" class="btn btn-primary" id="ms-add">Connect</button></div>
+      <p class="muted small" id="ms-left"></p><div id="ms-rows">${html()}</div>`,
     footer: [{ label: 'Close' }],
     onOpen: (api) => {
+      const draw = () => {
+        const left = S.staff.filter((s) => s.TeacherCode && !list.some((r) => r.code === s.TeacherCode)).sort(byCode);
+        $('#ms-code', api.el).innerHTML = options(left.map((s) => ({ value: s.TeacherCode, label: `${s.TeacherCode} - ${s.Name}` })), '', { blank: 'Choose who' });
+        $('#ms-left', api.el).textContent = left.length ? `Not connected yet, cannot sign in (${left.length}): ${left.map((s) => s.TeacherCode).join(', ')}` : 'Everybody is connected.';
+        $('#ms-rows', api.el).innerHTML = html();
+      };
+      draw();
+      $('#ms-add', api.el).addEventListener('click', async (ev) => {
+        const code = $('#ms-code', api.el).value, email = $('#ms-email', api.el).value.trim().toLowerCase();
+        if (!code || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('Choose who, and type the full school email.', 'error'); return; }
+        const used = list.find((r) => r.email === email);
+        if (used) { toast(`That email is already connected to ${used.code}.`, 'error'); return; }
+        ev.target.disabled = true;
+        try {
+          await store.msAdd(code, email);
+          list = [...list, { code, email }].sort((a, b) => natCompare(a.code, b.code));
+          $('#ms-email', api.el).value = '';
+          draw();
+          toast(`${code} can now sign in with Microsoft.`, 'success');
+          logActivity('access.microsoft', `Connected ${code} to a Microsoft account`);
+        } catch (e) { toast('Could not connect it. Close this window, open it again and check the list.', 'error', 6000); }
+        ev.target.disabled = false;
+      });
       api.el.addEventListener('click', async (ev) => {
         const b = ev.target.closest('[data-msdel]');
         if (!b) return;
@@ -592,7 +613,7 @@ async function openMicrosoftList() {
         try {
           await store.msRemove(b.dataset.msdel);
           list = list.filter((r) => r.code !== b.dataset.msdel);
-          $('#ms-rows', api.el).innerHTML = html();
+          draw();
           toast('Removed.', 'success', 1800);
         } catch (e) { b.disabled = false; toast('Could not remove it.', 'error'); }
       });
@@ -600,48 +621,10 @@ async function openMicrosoftList() {
   });
 }
 
+/** Teacher sign in: straight to the Microsoft page, the only way in for teachers and staff. */
 function openTeacherLogin() {
-  const staff = [...S.staff].filter((s) => isTeachingRole(s.Role)).sort(byCode);
-  const others = [...S.staff].filter((s) => !isTeachingRole(s.Role) && s.TeacherCode).sort(byCode);
-  const choice = (s) => ({ value: s.TeacherCode, label: s.TeacherCode });
-  return openModal({
-    title: 'Teacher and staff sign in',
-    body: `${store.signInMicrosoft ? `<div class="btn-row"><button type="button" class="btn" id="tl-ms">${MS_LOGO} Sign in with Microsoft</button></div>
-      <p class="muted small">Or use your code and passcode:</p>` : ''}<div class="form-grid">
-        <div><label class="lbl" for="tl-code">Teacher code</label><select id="tl-code" class="cell-input"><option value="">Choose</option>${options(staff.map(choice), '')}${others.length ? `<optgroup label="Other staff">${options(others.map(choice), '')}</optgroup>` : ''}</select></div>
-        <div><label class="lbl" for="tl-pass">Passcode</label><input id="tl-pass" class="cell-input" type="password" autocomplete="off" autocapitalize="characters" placeholder="Teacher ID"></div>
-        <label class="check full"><input type="checkbox" id="tl-keep" checked> Keep me signed in</label>
-      </div>
-      <p class="text-bad small" id="tl-err" hidden></p>`,
-    footer: [
-      { label: 'Cancel' },
-      {
-        label: 'Sign in', kind: 'primary',
-        onClick: async (api) => {
-          const code = $('#tl-code', api.el).value;
-          const typed = $('#tl-pass', api.el).value;
-          const err = $('#tl-err', api.el);
-          let real = '';
-          try { real = code ? await checkTeacherLogin(code, typed) : ''; } catch (e) { err.hidden = false; err.textContent = 'Could not reach the database.'; return false; }
-          if (!real) { err.hidden = false; err.textContent = code ? 'Wrong passcode.' : 'Choose your code.'; return false; }
-          UI.teacher = { code, pass: real };
-          syncTeacher();
-          saveTeacherLogin($('#tl-keep', api.el).checked);
-          logActivity('login', `${fullName(code)} signed in`);
-          renderAuth();
-          UI.built.forEach((v) => UI.stale.add(v));
-          toast(`Signed in: ${fullName(code)}`, 'success');
-          refreshView(UI.tab);
-          return true;
-        }
-      }
-    ],
-    onOpen: (api) => {
-      const ms = $('#tl-ms', api.el);
-      if (ms) ms.addEventListener('click', signInMicrosoft);
-      $('#tl-pass', api.el).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $$('.modal-foot .btn-primary', api.el)[0].click(); } });
-    }
-  });
+  if (!store.signInMicrosoft) { toast('Signing in is not available in the demo.', 'info'); return; }
+  signInMicrosoft();
 }
 
 /* ---------- three levels: admin, coordinator, teacher ---------- */
@@ -692,7 +675,7 @@ const lockNoteHtml = (area) => (isLocked(area) ? `<div class="note lock-note"><b
 function requireAs(code, key) {
   if (lockedNow(key === 'timetable' ? 'Timetable' : 'Subjects')) { const e = new Error('Locked'); e.handled = true; throw e; }
   if (!canEditAs(code, key)) {
-    toast(UI.teacher ? 'You can only change your own subjects and timetable.' : 'Sign in as a teacher (passcode) or as admin to make changes.', 'error');
+    toast(UI.teacher ? 'You can only change your own subjects and timetable.' : 'Sign in as a teacher or as admin to make changes.', 'error');
     const e = new Error('Not allowed'); e.handled = true; throw e;
   }
 }
@@ -3531,7 +3514,7 @@ function staffBuild() {
       <span class="muted" id="sf-summary"></span><span class="spacer"></span>
       <button class="btn btn-primary admin-only" data-act="add">+ Add staff</button>
     </div>
-    <p class="muted small admin-only">Office and support staff. Teachers are in the Teachers tab. To let a staff member sign in and choose what they can open, set a passcode here, then use the Access tab.</p>
+    <p class="muted small admin-only">Office and support staff. Teachers are in the Teachers tab. To let a staff member sign in, connect their school email in Access > Microsoft accounts.</p>
     <div class="table-wrap tbl-scroll" id="sf-table"></div>`;
   $('#sf-q', root).addEventListener('input', debounce((e) => { f.q = e.target.value; staffRefresh(); }, 120));
   $('#sf-role', root).addEventListener('change', (e) => { f.role = e.target.value; staffRefresh(); });
@@ -3562,7 +3545,7 @@ function staffRefresh() {
       { h: 'Code', cell: (r) => `<b>${esc(r.TeacherCode)}</b>`, edit: (r, n) => n ? inputHtml({ f: 'TeacherCode', ph: 'e.g. Aini', w: 'w-sm' }) : `<b>${esc(r.TeacherCode)}</b>` },
       { h: 'Name', cls: 'sticky-col', cell: (r) => esc(r.Name), edit: (r) => inputHtml({ f: 'Name', value: r.Name || '', ph: 'Full name', w: 'w-name' }) },
       { h: 'Role', cell: (r) => esc(r.Role || ''), edit: (r) => inputHtml({ f: 'Role', value: r.Role || '', ph: 'e.g. SECRETARY', list: 'dl-staff-roles', w: 'w-name' }) + `<datalist id="dl-staff-roles">${roles.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` },
-      { h: 'Sign-in passcode', admin: true, cell: (r) => (admin ? (r.TeacherID ? `<code>${esc(r.TeacherID)}</code>` : '<span class="muted">not set</span>') : ''), edit: (r) => inputHtml({ f: 'TeacherID', value: r.TeacherID || '', ph: 'Passcode', w: 'w-name' }) }
+      { h: 'TeacherID', admin: true, cell: (r) => (admin ? (r.TeacherID ? `<code>${esc(r.TeacherID)}</code>` : '<span class="muted">not set</span>') : ''), edit: (r) => inputHtml({ f: 'TeacherID', value: r.TeacherID || '', ph: 'TeacherID', w: 'w-name' }) }
     ],
     actions: (r) => `<button class="btn btn-sm" data-act="edit" data-id="${esc(r.TeacherCode)}">Edit</button> <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(r.TeacherCode)}">Delete</button>`
   });

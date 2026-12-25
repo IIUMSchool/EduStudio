@@ -9,7 +9,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TEACHER_KEY = 'iism.teacher';
-const TEACHING_ROLES = ['TEACHER', 'TEACHER AL', 'COORDINATOR', 'HEAD OF IISM AL'];
+
 const GRADES = [7, 8, 9, 10, 11];
 const DEFAULT_SCHOOL = 'INTERNATIONAL ISLAMIC SCHOOL MALAYSIA (SECONDARY)';
 const DEFAULT_SCHOOL_SUB = 'IIUM SCHOOLS SDN BHD, KL, WILAYAH PERSEKUTUAN';
@@ -215,7 +215,12 @@ const canEditUnit = (a) => !!S.me && (isAdmin() || a.teacher === S.me.code);
 function loadSavedTeacher() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(TEACHER_KEY) || sessionStorage.getItem(TEACHER_KEY) || 'null'); } catch (e) { saved = null; }
-  return saved && saved.code && saved.pass ? { code: saved.code, pass: String(saved.pass) } : null;
+  if (saved && saved.pass !== MS_PASS) {   // signed in with a TeacherID before Microsoft became the only way
+    try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* storage blocked */ }
+    S.msNote = 'Teachers and staff now sign in with Microsoft. Press Teacher sign in.';
+    return null;
+  }
+  return saved && saved.code ? { code: saved.code, pass: MS_PASS } : null;
 }
 async function resolveMe() {
   S.me = null; S.msNote = '';
@@ -251,32 +256,6 @@ function renderAuth() {
   $('#btn-teacher').hidden = !!S.me;
   $('#btn-signin').hidden = !!S.me;
   $('#btn-signout').hidden = !S.me;
-}
-function openTeacherLogin() {
-  const staff = S.staff.filter((s) => TEACHING_ROLES.includes((s.role || '').toUpperCase())).sort((a, b) => a.teacher_code.localeCompare(b.teacher_code));
-  openModal({
-    title: 'Teacher sign in',
-    body: `<div class="btn-row"><button type="button" class="btn" data-act="ms-login"><svg viewBox="0 0 21 21" width="16" height="16" aria-hidden="true"><path fill="#f25022" d="M0 0h10v10H0z"/><path fill="#7fba00" d="M11 0h10v10H11z"/><path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/></svg> Sign in with Microsoft</button></div>
-      <p class="muted small">Or use your code and passcode:</p><div class="form-grid">
-      <div><label class="lbl" for="tl-code">Teacher code</label><select id="tl-code" class="cell-input">${opts(staff.map((s) => s.teacher_code), '', 'Choose')}</select></div>
-      <div><label class="lbl" for="tl-pass">Passcode</label><input id="tl-pass" class="cell-input" type="password" autocomplete="off" autocapitalize="characters" placeholder="Teacher ID"></div>
-      <label class="check full"><input type="checkbox" id="tl-keep" checked> Keep me signed in</label></div>`,
-    footer: [{ label: 'Cancel' }, {
-      label: 'Sign in', kind: 'primary',
-      onClick: async (api) => {
-        const code = $('#tl-code', api.body).value, pass = $('#tl-pass', api.body).value.trim();
-        if (!code || !pass) throw new Error('Choose your code and type the passcode');
-        const { data } = await supabase.rpc('teacher_login', { p_code: code, p_pass: pass });
-        if (data !== true) throw new Error('Wrong code or passcode');
-        S.me = { role: 'teacher', code, pass };
-        try {
-          localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY);
-          ($('#tl-keep', api.body).checked ? localStorage : sessionStorage).setItem(TEACHER_KEY, JSON.stringify({ code, pass, at: Date.now() }));
-        } catch (e) { /* storage blocked */ }
-        afterSignIn();
-      }
-    }]
-  });
 }
 async function signOut() {
   try { localStorage.removeItem(TEACHER_KEY); sessionStorage.removeItem(TEACHER_KEY); } catch (e) { /* ignore */ }
@@ -319,7 +298,7 @@ async function render() {
   }
   if (!S.me) {
     main.innerHTML = `<div class="panel mk-signin"><h2>Sign in to see marks</h2>
-      <p class="muted">Marks are private. Teachers sign in with their code and passcode; the admin signs in with Google.</p>
+      <p class="muted">Marks are private. Teachers sign in with Microsoft; the admin signs in with Google.</p>
       <div class="btn-row"><button class="btn btn-primary" data-act="teacher-login" type="button">Teacher sign in</button><button class="btn" data-act="admin-login" type="button">Admin sign in</button></div></div>`;
     return;
   }
@@ -822,9 +801,8 @@ function openThemePicker() {
   });
 }
 const ACTIONS = {
-  'teacher-login': () => openTeacherLogin(),
+  'teacher-login': () => microsoftLogin(),
   'admin-login': () => adminLogin(),
-  'ms-login': () => microsoftLogin(),
   open: (b) => { V.mine.open = b.dataset.id; V.mine.term = ''; V.mine.dirty.clear(); render(); },
   back: async () => { if (V.mine.dirty.size && !(await confirmBox('You have unsaved marks. Leave without saving?', 'Leave'))) return; V.mine.open = null; V.mine.dirty.clear(); render(); },
   'add-assess': () => assessmentDialog(null),
@@ -848,7 +826,7 @@ const ACTIONS = {
 };
 async function microsoftLogin() {
   const { error } = await supabase.auth.signInWithOAuth({ provider: 'azure', options: { scopes: 'email', redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
-  if (error) throw error;
+  if (error) toast('Microsoft sign-in failed: ' + error.message, 'error', 9000);
 }
 async function adminLogin() {
   try {
@@ -902,7 +880,7 @@ function bind() {
     else return;
     render();
   });
-  $('#btn-teacher').addEventListener('click', () => openTeacherLogin());
+  $('#btn-teacher').addEventListener('click', () => microsoftLogin());
   $('#btn-signin').addEventListener('click', () => adminLogin());
   $('#btn-signout').addEventListener('click', () => signOut());
   $('#btn-theme').addEventListener('click', () => openThemePicker());

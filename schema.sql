@@ -1,4 +1,4 @@
--- Edu Studio - the complete database for a NEW Supabase project (everything up to v15).
+-- Edu Studio - the complete database for a NEW Supabase project (everything up to v16).
 -- For a new, empty project only. A project that is already in use needs only the update-vNN.sql files it has not run yet.
 -- Before running, change your-admin-email@gmail.com in the last line.
 -- Supabase > SQL Editor > New query > paste the whole file > Run.
@@ -1270,8 +1270,21 @@ end $$;
 revoke all on function public.student_view(text) from public;
 grant execute on function public.student_view(text) to anon, authenticated;
 
--- ===== Only listed school emails can connect (v15). The admin fills the table staff_emails; the emails never go in this file =====
--- 1. The staff email list. Only the admin can read or change it.
+-- ===== Microsoft sign-in only (v16) =====
+-- 1. A code with a TeacherID no longer opens anything. Only a linked Microsoft sign-in does.
+--    Every teacher action (subjects, timetable, attendance, relief, marks...) goes through this check.
+create or replace function public._verify_teacher(p_code text, p_pass text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare v_code text;
+begin
+  if coalesce(btrim(p_code), '') = '' or btrim(coalesce(p_pass, '')) <> '@microsoft' then return null; end if;
+  select l.teacher_code into v_code from public.staff_logins l
+  where l.teacher_code = btrim(p_code) and l.email = public._ms_email();
+  return v_code;
+end $$;
+revoke all on function public._verify_teacher(text, text) from public, anon, authenticated;
+
+-- 2. The TeacherID is used once only: to connect a Microsoft account that is on the staff email list.
 create table if not exists public.staff_emails (
   email text primary key check (email = lower(btrim(email))),
   name text not null default ''
@@ -1283,7 +1296,6 @@ drop policy if exists staff_emails_admin on public.staff_emails;
 create policy staff_emails_admin on public.staff_emails for all to authenticated
   using (public.is_admin()) with check (public.is_admin());
 
--- 2. Only an email on that list can connect by itself (students have Microsoft accounts too).
 create or replace function public.staff_microsoft_link(p_code text, p_pass text) returns text
 language plpgsql security definer set search_path = public as $$
 declare v_email text; v_code text;
@@ -1293,9 +1305,10 @@ begin
   if not exists (select 1 from public.staff_emails where email = v_email) then
     raise exception 'This Microsoft account is not on the staff list. Ask the admin to add it.';
   end if;
-  if btrim(coalesce(p_pass, '')) = '@microsoft' then raise exception 'Wrong teacher code or passcode'; end if;
-  v_code := public._verify_teacher(p_code, p_pass);
-  if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  select s.teacher_code into v_code
+  from public.staff s join public.staff_private sp on sp.teacher_code = s.teacher_code
+  where s.teacher_code = btrim(p_code) and btrim(sp.teacher_id) <> '' and lower(btrim(sp.teacher_id)) = lower(btrim(p_pass));
+  if v_code is null then raise exception 'Wrong teacher code or TeacherID'; end if;
   if exists (select 1 from public.staff_logins where teacher_code = v_code and email <> v_email) then
     raise exception 'That code is already linked to another Microsoft account. Ask the admin to remove the link first.';
   end if;

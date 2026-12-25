@@ -28,7 +28,7 @@ export function installV7(api) {
 
   const accessConfig = () => S.settings.find((d) => d._id === 'access') || {};
   const signedIn = () => isAdmin() || !!UI.teacher;
-  /** [code, passcode] for the database functions. The admin signs in with Google, so both are empty. */
+  /** [code, MS_PASS] for the database functions. The admin signs in with Google, so both are empty. */
   const cred = () => (isAdmin() ? ['', ''] : UI.teacher ? [UI.teacher.code, UI.teacher.pass] : null);
   const errText = (e) => String((e && e.message) || e || 'Something went wrong').replace(/^.*?exception:\s*/i, '');
   const staffName = (code) => fullName(code) || code;
@@ -921,7 +921,7 @@ export function installV7(api) {
     return `<div class="toolbar"><input id="ac-q" type="search" class="cell-input grow" placeholder="Search a teacher or staff member" aria-label="Search"></div>
       ${matrixTable(d, codes, false, 'Teachers')}
       ${matrixTable(d, others, true, 'Other staff (not teachers)')}
-      <p class="muted small">Other staff can sign in with the passcode set in the Staff tab. My subjects, Timetable and Attendance are off for them until you tick them here.</p>`;
+      <p class="muted small">Other staff sign in with Microsoft too: connect their school email under Microsoft accounts. My subjects, Timetable and Attendance are off for them until you tick them here.</p>`;
   }
   const newDeptId = () => 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
   const teacherOptions = (exclude) => teachingStaff().map((s) => s.TeacherCode).filter((k) => !exclude.includes(k)).sort(natCompare).map((k) => ({ value: k, label: k }));
