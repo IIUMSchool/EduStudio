@@ -1,4 +1,4 @@
-/* IISM Marks - calculation helpers (no screen code, no database code).
+/* Edu Studio Marks - calculation helpers (no screen code, no database code).
    Raw marks in, percentages / weighted subject results / grades / class statistics out. */
 
 export const DEFAULT_CONFIG = {

@@ -39,7 +39,7 @@ export function closedDates(api, fromIso, toIso) {
 }
 
 function installAttendance(api) {
-  const { S, UI, VIEWS, $, $$, esc, options, toast, bindActions, ctx, fullName, natCompare, uniq, isAdmin, printHtml, brand, sheetBrandHead, download, ensureXLSX, logActivity, slug, offeredSubjects, normalizeClassId, WHOLE_GRADE_GROUP } = api;
+  const { S, UI, VIEWS, $, $$, esc, options, toast, bindActions, ctx, fullName, natCompare, uniq, isAdmin, printHtml, brand, ensureXLSX, logActivity, slug, offeredSubjects, normalizeClassId, WHOLE_GRADE_GROUP } = api;
   const now = new Date();
   const A = {
     src: 'mine', teacher: '', assign: '', cls: '', grade: '', subject: '', section: '',
@@ -623,7 +623,7 @@ function installCalendar(api) {
   }
 
   const legendHtml = () => `<div class="cal-legend">${Object.entries(CAL_TYPES).map(([k, v]) => `<label class="check cal-leg"><input type="checkbox" data-cal-type="${k}" ${C.hidden.has(k) ? '' : 'checked'}><span class="cal-sw" style="background:${v.color}"></span>${esc(v.label)}</label>`).join('')}</div>`;
-  const legendPrint = () => `<div class="cal-legend cal-legend-print">${Object.entries(CAL_TYPES).map(([k, v]) => `<span class="cal-leg"><span class="cal-sw" style="background:${v.color}"></span>${esc(v.label)}</span>`).join('')}</div>`;
+  const legendPrint = () => `<div class="cal-legend cal-legend-print">${Object.values(CAL_TYPES).map((v) => `<span class="cal-leg"><span class="cal-sw" style="background:${v.color}"></span>${esc(v.label)}</span>`).join('')}</div>`;
 
   function body(print) {
     const list = evs();
@@ -664,8 +664,7 @@ function installCalendar(api) {
       import: () => openImport(),
       pdf: () => printCal(),
       png: () => exportPng(),
-      ics: () => exportIcs(),
-      loaddraft: () => loadDraft()
+      ics: () => exportIcs()
     });
   }
 
@@ -689,7 +688,7 @@ function installCalendar(api) {
     if (C.view === 'year') { const s = yearStart(); $('#cal-list', root).innerHTML = `<h3 class="tt-h3">Events in this year</h3>${listHtml(list, isoOf(s), isoOf(new Date(s.getFullYear() + 1, s.getMonth(), 0)))}`; }
     else if (C.view === 'month') { const d = parseIso(C.anchor); $('#cal-list', root).innerHTML = `<h3 class="tt-h3">Events this month</h3>${listHtml(list, isoOf(new Date(d.getFullYear(), d.getMonth(), 1)), isoOf(new Date(d.getFullYear(), d.getMonth() + 1, 0)))}`; }
     else $('#cal-list', root).innerHTML = '';
-    $('#cal-empty', root).innerHTML = !S.calendar.length ? `<div class="note">The calendar has no events yet. ${isAdmin() ? '<button type="button" class="btn btn-sm btn-primary" data-act="loaddraft">Load 2026/27 calendar</button> or add events and import a CSV or ICS file above.' : 'The admin can add events here.'}</div>` : '';
+    $('#cal-empty', root).innerHTML = !S.calendar.length ? `<div class="note">The calendar has no events yet. ${isAdmin() ? 'Add events or import a CSV or ICS file above.' : 'The admin can add events here.'}</div>` : '';
   }
 
   /* ---- reading and editing events ---- */
@@ -775,19 +774,6 @@ function installCalendar(api) {
       }
     });
     return m;
-  }
-
-  async function loadDraft() {
-    requireAdmin();
-    let mod;
-    try { mod = await import('./sample-data.js'); } catch (err) { toast('sample-data.js was not found next to index.html.', 'error'); return; }
-    const list = (mod.SAMPLE && mod.SAMPLE.calendar_events) || [];
-    if (!list.length) { toast('The draft calendar is not in sample-data.js.', 'error'); return; }
-    const ok = await confirmDialog(`Load the <b>${list.length}</b> events of the draft 2026/27 school calendar? They were typed from the calendar PDF, so please check the dates. Events with the same ID are replaced.`, { okLabel: 'Load calendar' });
-    if (!ok) return;
-    await runBatch(list.map((d) => ({ type: 'set', col: COL.calendar, id: d.EventID, data: { ...d } })));
-    logActivity('calendar.load', `Loaded ${list.length} draft calendar events`);
-    toast(`${list.length} events loaded.`, 'success');
   }
 
   /* ---- import ---- */
@@ -981,7 +967,7 @@ function installCalendar(api) {
    ===================================================================== */
 
 function installActivity(api) {
-  const { S, VIEWS, COL, store, $, $$, esc, options, toast, bindActions, download, natCompare, uniq, isAdmin, confirmDialog, runBatch, fullName, logActivity } = api;
+  const { S, VIEWS, COL, store, $, $$, esc, options, toast, bindActions, natCompare, uniq, isAdmin, confirmDialog, runBatch, fullName, logActivity } = api;
   const L = { rows: [], loaded: false, loading: false, n: 100, actor: '', kind: '', q: '', err: '' };
   const KINDS = [['', 'Everything'], ['assignment', 'Subjects added or removed'], ['enrol', 'Students enrolled'], ['timetable', 'Timetable'], ['attendance', 'Attendance'], ['calendar', 'Calendar'], ['admin', 'Admin changes']];
   const when = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso) : `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
@@ -1002,16 +988,16 @@ function installActivity(api) {
   function build() {
     const root = $('#view-activity');
     root.innerHTML = `<div class="panel"><h2>Activity log</h2>
-      <div class="toolbar"><label class="lbl-inline" for="ac-n">Newest</label><select id="ac-n" class="cell-input">${options([50, 100, 300].map((n) => ({ value: n, label: `${n} entries` })), L.n)}</select>
+      <div class="toolbar"><label class="lbl-inline" for="al-n">Newest</label><select id="al-n" class="cell-input">${options([50, 100, 300].map((n) => ({ value: n, label: `${n} entries` })), L.n)}</select>
         <button type="button" class="btn btn-primary" data-act="load">Load / refresh</button><span class="spacer"></span>
         <button type="button" class="btn btn-danger-ghost" data-act="clear">Delete shown entries</button></div>
-      <div id="ac-body"></div></div>`;
+      <div id="al-body"></div></div>`;
     root.addEventListener('change', (e) => {
-      if (e.target.id === 'ac-n') L.n = Number(e.target.value);
-      else if (e.target.id === 'ac-actor') { L.actor = e.target.value; paint(); }
-      else if (e.target.id === 'ac-kind') { L.kind = e.target.value; paint(); }
+      if (e.target.id === 'al-n') L.n = Number(e.target.value);
+      else if (e.target.id === 'al-actor') { L.actor = e.target.value; paint(); }
+      else if (e.target.id === 'al-kind') { L.kind = e.target.value; paint(); }
     });
-    root.addEventListener('input', (e) => { if (e.target.id === 'ac-q') { L.q = e.target.value; paintList(); } });
+    root.addEventListener('input', (e) => { if (e.target.id === 'al-q') { L.q = e.target.value; paintList(); } });
     bindActions(root, {
       load: () => load(),
       clear: async () => {
@@ -1028,14 +1014,14 @@ function installActivity(api) {
   }
 
   function paintList() {
-    const box = $('#ac-list');
+    const box = $('#al-list');
     if (!box) return;
     const rows = filtered();
     box.innerHTML = `<table class="data"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>What</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="nowrap">${esc(when(r.At))}</td><td><b>${esc(r.Actor)}</b>${r.Role === 'teacher' ? ` <small class="muted">${esc(fullName(r.Actor))}</small>` : ''}</td><td><span class="chip">${esc(r.Action)}</span></td><td>${esc(r.Summary)}${r.TeacherCode && r.TeacherCode !== r.Actor ? ` <small class="muted">for ${esc(r.TeacherCode)}</small>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No entries match.</td></tr>'}</tbody></table>`;
   }
 
   function paint() {
-    const body = $('#ac-body');
+    const body = $('#al-body');
     if (!body) return;
     if (L.err) { body.innerHTML = `<p class="text-bad">${esc(L.err)}</p>`; return; }
     if (L.loading) { body.innerHTML = '<p class="muted">Loading...</p>'; return; }
@@ -1049,10 +1035,10 @@ function installActivity(api) {
     body.innerHTML = `<h3 class="tt-h3">Summary by person <span class="muted small">(${L.rows.length} newest entries, ${when(L.rows.length ? L.rows[L.rows.length - 1].At : '')} onward)</span></h3>
       <div class="table-wrap"><table class="data"><thead><tr><th>Who</th><th class="num">Actions</th><th class="num">Subjects</th><th class="num">Enrolments</th><th class="num">Timetable</th><th class="num">Attendance</th><th class="num">Other</th><th>Last active</th></tr></thead><tbody>${sum.map((r) => `<tr><td><b>${esc(r.a)}</b> <small class="muted">${r.a === 'Admin' ? '' : esc(fullName(r.a))}</small></td><td class="num">${r.n}</td><td class="num">${r.asg}</td><td class="num">${r.enrol}</td><td class="num">${r.tt}</td><td class="num">${r.att}</td><td class="num">${r.other}</td><td class="nowrap">${esc(when(r.last))}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No activity recorded yet.</td></tr>'}</tbody></table></div>
       <h3 class="tt-h3">Details</h3>
-      <div class="toolbar"><select id="ac-actor" class="cell-input" aria-label="Person">${options(actors, L.actor, { blank: 'Everyone' })}</select>
-        <select id="ac-kind" class="cell-input" aria-label="Kind">${options(KINDS.map(([v, l]) => ({ value: v, label: l })), L.kind)}</select>
-        <input type="search" id="ac-q" class="cell-input grow" placeholder="Search the log" value="${esc(L.q)}"></div>
-      <div class="table-wrap" id="ac-list"></div>`;
+      <div class="toolbar"><select id="al-actor" class="cell-input" aria-label="Person">${options(actors, L.actor, { blank: 'Everyone' })}</select>
+        <select id="al-kind" class="cell-input" aria-label="Kind">${options(KINDS.map(([v, l]) => ({ value: v, label: l })), L.kind)}</select>
+        <input type="search" id="al-q" class="cell-input grow" placeholder="Search the log" value="${esc(L.q)}"></div>
+      <div class="table-wrap" id="al-list"></div>`;
     paintList();
   }
 

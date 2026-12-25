@@ -231,7 +231,8 @@ export function makeSupabaseStore() {
     } catch (e) { console.warn('private data not loaded', e); }
   }
 
-  function load(t, force) {
+  /** strict: also report a failed read when an older copy is already on screen (the Refresh button). */
+  function load(t, force, strict) {
     const s = st[t];
     const key = PRIVATE.has(t) ? reader() : LIMITED.has(t) ? reader() || 'visitor' : 'all';
     if (!key) {   // a visitor: nothing to read, and nothing is left on this device
@@ -241,7 +242,7 @@ export function makeSupabaseStore() {
       emit(t, false);
       return Promise.resolve();
     }
-    if (s.loading && s.key === key) return s.loading;
+    if (s.loading && s.key === key && !strict) return s.loading;
     s.key = key;
     const run = (async () => {
       if (!s.loaded && !force) {
@@ -263,7 +264,7 @@ export function makeSupabaseStore() {
         emit(t, false);
         if (admin) await loadPrivate(t);
       } catch (e) {
-        if (s.key === key && !s.loaded) throw e;
+        if (s.key === key && (!s.loaded || strict)) throw e;
       }
     })().finally(() => { if (s.loading === run) s.loading = null; });
     s.loading = run;
@@ -400,8 +401,10 @@ export function makeSupabaseStore() {
       });
     },
 
+    /** Fails when anything could not be read, so the screen never says "Updated" on old data. */
     async refresh() {
-      const jobs = Object.keys(SPEC).filter((t) => (st[t].loaded || PRIVATE.has(t) || LIMITED.has(t)) && t !== 'activity_log').map((t) => load(t, true));
+      if (navigator.onLine === false) throw new Error('offline');
+      const jobs = Object.keys(SPEC).filter((t) => (st[t].loaded || PRIVATE.has(t) || LIMITED.has(t)) && t !== 'activity_log').map((t) => load(t, true, true));
       await Promise.all(jobs);
     },
     /** Reload tables that do not update live, when they are older than maxAgeMs. */
@@ -584,7 +587,13 @@ export function makeSupabaseStore() {
           if (key === last) return;
           last = key;
           let isAdmin = false;
-          if (user) { const { data } = await supabase.rpc('is_admin'); isAdmin = data === true; }
+          let unsure = false;
+          if (user) {
+            let res = await supabase.rpc('is_admin');
+            if (res.error) { await new Promise((ok) => setTimeout(ok, 1500)); res = await supabase.rpc('is_admin'); }
+            isAdmin = res.data === true;
+            if (res.error) { unsure = true; if (last === key) last = null; }   // no answer: ask again at the next sign-in event
+          }
           let ms = null;
           if (user && !isAdmin && ((user.app_metadata && user.app_metadata.providers) || []).includes('azure')) {
             const { data, error } = await supabase.rpc('staff_microsoft_me');
@@ -592,7 +601,7 @@ export function makeSupabaseStore() {
             else if (data && data.email) ms = { email: data.email, code: data.code || '' };
           }
           store.setAdmin(isAdmin);
-          cb(user, isAdmin, ms);
+          cb(user, isAdmin, ms, unsure);
         }, 0);
       });
     }

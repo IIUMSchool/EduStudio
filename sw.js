@@ -5,7 +5,7 @@
    - Database and sign-in traffic is never touched here; data-layer.js keeps its own offline copy.
    Bump CACHE_VERSION if you ever need to force every device to drop its old copy. */
 
-const CACHE_VERSION = 'iism-sb-17';
+const CACHE_VERSION = 'iism-sb-18';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './theme.js', './rules-engine.js', './importer.js', './features.js', './v7.js', './v8.js',
   './supabase-config.js', './data-layer.js', './student.html', './student.js', './marks.html', './marks.js', './marks-engine.js', './marks-charts.js', './marks.css', './manifest.webmanifest',
@@ -32,9 +32,10 @@ function timeout(ms) { return new Promise((_, rej) => setTimeout(() => rej(new E
 
 async function networkFirst(request) {
   const cache = await caches.open(CACHE_VERSION);
+  const url = new URL(request.url);
   try {
     const res = await Promise.race([fetch(request), timeout(6000)]);
-    if (res && res.ok) cache.put(request, res.clone());
+    if (res && res.ok) cache.put(url.origin + url.pathname, res.clone());   // without ?code=... from a sign-in return
     return res;
   } catch (e) {
     const hit = await cache.match(request, { ignoreSearch: true });

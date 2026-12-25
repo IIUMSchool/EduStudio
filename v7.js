@@ -23,7 +23,7 @@ export function installV7(api) {
     S, UI, VIEWS, $, $$, esc, options, openModal, toast, bindActions, ctx, fullName, natCompare, uniq, toCsv, isAdmin, printHtml, brand, sheetBrandHead,
     download, ensureXLSX, logActivity, showTab, saveDoc, confirmDialog, store, TT_DAYS, TT_PERIOD_NUMBERS, periodInfo, slotsOfTeacher, docId,
     assignmentStudents, teachingStaff, coordCan, coordTeachers, departments, departmentOf, subjectColor, textOn, homeroomClassesOf,
-    entryLabel, subjectName, slug, normalizeClassId, lockedNow, lockNoteHtml
+    entryLabel, subjectName, slug, normalizeClassId, lockedNow
   } = api;
 
   const accessConfig = () => S.settings.find((d) => d._id === 'access') || {};
@@ -691,7 +691,7 @@ export function installV7(api) {
   function neighbours(day, n, load) {
     const nums = lessonNumbers(day);
     const taken = (k) => load.busy.has(k) || load.relPeriods.has(k);
-    const before = nums.filter((k) => k < n).reverse().find((k) => true);
+    const before = nums.filter((k) => k < n).pop();
     const after = nums.find((k) => k > n);
     const has = (k) => k !== undefined && taken(k);
     const gap = (a, b) => periodInfo(day, Math.min(a, b) + 1).kind === 'break' && Math.abs(a - b) === 2;
@@ -748,9 +748,11 @@ export function installV7(api) {
     const slot = slots[dayOfIso(date) + p];
     if (!slot || !(slot.Entries || []).length) { toast('That lesson is not in the timetable.', 'error'); return; }
     const id = reliefId(date, p, abs);
+    const old = S.relief.find((r) => r._id === id);   // changing the teacher keeps the note
+    const note = R.notes[id] !== undefined ? R.notes[id] : (old && old.Note) || '';
     if (lockedNow('Relief')) return;
     try {
-      await store.reliefSave([{ id, doc: { Date: date, Period: p, AbsentCode: abs, ReliefCode: rel, Entries: slot.Entries, Note: (R.notes[id] || '').trim() } }], c[0], c[1]);
+      await store.reliefSave([{ id, doc: { Date: date, Period: p, AbsentCode: abs, ReliefCode: rel, Entries: slot.Entries, Note: note.trim() } }], c[0], c[1]);
       toast(`${rel} covers period ${p} for ${abs}.`, 'success');
       logActivity('relief.assign', `${date} P${p}: ${rel} for ${abs}`);
     } catch (e) {

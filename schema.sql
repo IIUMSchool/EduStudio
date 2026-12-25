@@ -1,10 +1,15 @@
--- IISM Academic Manager - Supabase schema
--- Run the whole file once in Supabase > SQL Editor > New query > Run.
--- Before running, change your-admin-email@gmail.com in the last section.
---
--- If you already ran the earlier (Antigravity) schema in this project, first run this
--- single line, then run the rest. It deletes the old tables and their data:
---   drop table if exists public.activity_log, public.calendar_events, public.settings, public.timetable, public.exam_timetable, public.venues, public.teaching_assignments, public.student_private, public.students, public.subjects, public.classes, public.staff_private, public.staff, public.admins cascade;
+-- Edu Studio - the complete database for a NEW Supabase project (everything up to v15).
+-- For a new, empty project only. A project that is already in use needs only the update-vNN.sql files it has not run yet.
+-- Before running, change your-admin-email@gmail.com in the last line.
+-- Supabase > SQL Editor > New query > paste the whole file > Run.
+
+-- Safety stop: this file never runs on a project that already holds data.
+do $$
+declare n bigint := 0;
+begin
+  if to_regclass('public.staff') is not null then execute 'select count(*) from public.staff' into n; end if;
+  if n > 0 then raise exception 'This project already has data, so schema.sql was stopped. Nothing was changed. Run only the newest update file.'; end if;
+end $$;
 
 create extension if not exists pgcrypto;
 
@@ -193,8 +198,7 @@ begin
   from public.staff s join public.staff_private sp on sp.teacher_code = s.teacher_code
   where s.teacher_code = btrim(p_code)
     and btrim(sp.teacher_id) <> ''
-    and lower(btrim(sp.teacher_id)) = lower(btrim(p_pass))
-    and upper(s.role) in ('TEACHER', 'TEACHER AL', 'COORDINATOR', 'HEAD OF IISM AL');
+    and lower(btrim(sp.teacher_id)) = lower(btrim(p_pass));   -- v11: office and support staff can sign in too
   return v_code;
 end $$;
 
@@ -205,12 +209,27 @@ $$;
 
 -- ===== Teacher writes (own subjects and own timetable only) ==================
 -- p_items: [{ "id": "...", "doc": { ...same field names the app uses... } }]
+-- ===== v10: lock (the admin can freeze teacher changes) =====================
+create or replace function public._lock_check(p_key text, p_who text) returns void
+language plpgsql stable security definer set search_path = public as $$
+declare v jsonb;
+begin
+  if p_who = 'ADMIN' then return; end if;
+  select data -> 'Lock' into v from public.settings where id = 'app';
+  if v is null or coalesce((v ->> 'On')::boolean, false) is not true then return; end if;
+  if coalesce((v ->> p_key)::boolean, true) then
+    raise exception 'The admin has locked changes (%). Ask the admin to unlock.', p_key;
+  end if;
+end $$;
+revoke all on function public._lock_check(text, text) from public;
+
 create or replace function public.teacher_save_assignments(p_code text, p_pass text, p_items jsonb) returns int
 language plpgsql security definer set search_path = public as $$
-declare v_code text; it jsonb; d jsonb; v_id text; v_owner text; n int := 0;
+declare v_code text; it jsonb; d jsonb; v_id text; v_owner text; v_mode text; n int := 0;
 begin
   v_code := public._verify_teacher(p_code, p_pass);
   if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  perform public._lock_check('Subjects', v_code);
   if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 200 then raise exception 'Too many items'; end if;
   for it in select * from jsonb_array_elements(p_items) loop
     v_id := it->>'id'; d := it->'doc';
@@ -219,6 +238,11 @@ begin
     select teacher_code into v_owner from public.teaching_assignments where id = v_id;
     if v_owner is not null and v_owner <> v_code then raise exception 'That subject belongs to another teacher'; end if;
     if not exists (select 1 from public.subjects where subject_id = d->>'SubjectID') then raise exception 'Unknown subject %', d->>'SubjectID'; end if;
+    if v_owner is null then
+      select extra->>'Mode' into v_mode from public.subjects where subject_id = d->>'SubjectID';
+      if v_mode = 'block' and coalesce(d->>'Class','') <> '' then raise exception 'This subject is taught as a subject block, not a whole class'; end if;
+      if v_mode = 'class' and coalesce(d->>'Group','') <> '' then raise exception 'This subject is taught as a whole class, not a subject block'; end if;
+    end if;
     insert into public.teaching_assignments (id, teacher_code, subject_id, grade, class, group_code, venue, notes, removed)
     values (v_id, v_code, d->>'SubjectID', nullif(d->>'Grade','')::int, coalesce(d->>'Class',''), coalesce(d->>'Group',''),
             left(coalesce(d->>'Venue',''), 120), left(coalesce(d->>'Notes',''), 500), coalesce((d->>'Removed')::boolean, false))
@@ -234,6 +258,7 @@ declare v_code text; it jsonb; d jsonb; v_id text; v_owner text; v_entries jsonb
 begin
   v_code := public._verify_teacher(p_code, p_pass);
   if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  perform public._lock_check('Timetable', v_code);
   if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 200 then raise exception 'Too many items'; end if;
   for it in select * from jsonb_array_elements(p_items) loop
     v_id := it->>'id'; d := it->'doc';
@@ -257,20 +282,24 @@ end $$;
 -- p_ops: [{ "id": StudentID, "sub": "Subject name", "group": "01" | null }]
 create or replace function public.teacher_enrol(p_code text, p_pass text, p_ops jsonb) returns int
 language plpgsql security definer set search_path = public as $$
-declare v_code text; o jsonb; v_stu public.students; v_sid text; v_sub text; v_grp text; v_cur text; n int := 0;
+declare v_code text; o jsonb; v_stu public.students; v_sid text; v_sub text; v_grp text; v_cur text; v_rep text; v_home boolean; n int := 0;
 begin
   v_code := public._verify_teacher(p_code, p_pass);
   if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  perform public._lock_check('Subjects', v_code);
   if jsonb_typeof(p_ops) <> 'array' or jsonb_array_length(p_ops) > 400 then raise exception 'Too many students at once'; end if;
   for o in select * from jsonb_array_elements(p_ops) loop
     v_sub := o->>'sub';
     v_grp := case when jsonb_typeof(o->'group') = 'string' then btrim(o->>'group') else null end;
+    v_rep := case when jsonb_typeof(o->'replace') = 'string' then btrim(o->>'replace') else null end;
     select * into v_stu from public.students where student_id = o->>'id';
     if not found then raise exception 'Student % not found', o->>'id'; end if;
     select subject_id into v_sid from public.subjects where name = v_sub;
     if v_sid is null then raise exception 'Unknown subject %', v_sub; end if;
 
-    if not exists (
+    v_home := exists (select 1 from public.classes cl where cl.class_id = v_stu.class and cl.homeroom_teacher_code = v_code);
+
+    if not v_home and not exists (
       select 1 from public.teaching_assignments ta
       where ta.teacher_code = v_code and ta.subject_id = v_sid and ta.grade = v_stu.grade and not ta.removed
         and (ta.class = v_stu.class or (ta.class = '' and ta.group_code <> ''))
@@ -281,7 +310,7 @@ begin
          ('History','Arabic Foreign Language','Islamic History','English First Language','English Second Language') then
         raise exception '% is locked for % (Intensive English)', v_sub, v_stu.name;
       end if;
-      if exists (select 1 from public.teaching_assignments ta
+      if not v_home and exists (select 1 from public.teaching_assignments ta
                  where ta.subject_id = v_sid and ta.grade = v_stu.grade and ta.class = v_stu.class
                    and ta.teacher_code <> v_code and not ta.removed) then
         raise exception 'Class % has another teacher for %', v_stu.class, v_sub;
@@ -289,7 +318,7 @@ begin
     end if;
 
     v_cur := v_stu.enrolled_subjects ->> v_sub;
-    if v_cur is not null and v_cur <> '' and (v_grp is null or v_cur <> v_grp) then
+    if not v_home and v_cur is not null and v_cur <> '' and (v_grp is null or v_cur <> v_grp) then
       if not exists (select 1 from public.teaching_assignments ta
                      where ta.teacher_code = v_code and ta.subject_id = v_sid and ta.grade = v_stu.grade and not ta.removed
                        and (ta.class = v_stu.class or ta.group_code = v_cur)) then
@@ -297,9 +326,17 @@ begin
       end if;
     end if;
 
+    -- switching track: the student leaves another choice of the same track (for example Iqra' -> Quran)
+    if v_rep is not null and v_rep <> '' then
+      if v_grp is null or not exists (
+        select 1 from jsonb_array_elements('[["Quran","Iqra''","Tahfiz"],["Arabic Foreign Language","Malay Non Native","Malay Native","French"],["English First Language","English Second Language"],["Business Studies","Add Math","Art","Geography"],["History","Accounting"]]'::jsonb) s
+        where jsonb_exists(s, v_sub) and jsonb_exists(s, v_rep)
+      ) then raise exception '% and % are not choices of the same track', v_sub, v_rep; end if;
+    end if;
+
     update public.students
-    set enrolled_subjects = case when v_grp is null then enrolled_subjects - v_sub
-                                 else jsonb_set(enrolled_subjects, array[v_sub], to_jsonb(v_grp), true) end
+    set enrolled_subjects = (case when v_grp is null then enrolled_subjects - v_sub
+                                  else jsonb_set(enrolled_subjects, array[v_sub], to_jsonb(v_grp), true) end) - coalesce(v_rep, '')
     where student_id = v_stu.student_id;
     n := n + 1;
   end loop;
@@ -368,6 +405,916 @@ begin
     end if;
   end loop;
 end $$;
+
+-- ===== v7: attendance, relief, coordinator access (same as update-v7.sql) =====
+-- ===== Relief (cover) records ==============================================
+create table if not exists public.relief (
+  id text primary key,
+  rel_date text not null default '',          -- YYYY-MM-DD
+  period int not null default 0,
+  absent_code text not null default '',
+  relief_code text not null default '',
+  entries jsonb not null default '[]'::jsonb,  -- the lessons covered: [{AssignmentId, SubjectID, Grade, Class, Group}]
+  note text not null default '',
+  by_code text not null default '',
+  extra jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+create index if not exists relief_date_idx on public.relief (rel_date);
+create index if not exists relief_teacher_idx on public.relief (relief_code);
+
+-- ===== Attendance records (not public: only signed-in teachers and the admin) ==
+create table if not exists public.attendance (
+  att_date date not null,
+  period int not null,                        -- 1..9 lesson period, 0 = homeroom (whole school day)
+  session text not null,                      -- teaching assignment id, or HR:<class> for homeroom
+  student_id text not null references public.students (student_id) on delete cascade on update cascade,
+  status text not null check (status in ('P', 'A', 'L', 'E')),   -- present, absent, late, excused
+  owner_code text not null default '',        -- the teacher the lesson belongs to
+  marked_by text not null default '',         -- who tapped it (a relief teacher, a coordinator ...)
+  marked_at timestamptz not null default now(),
+  primary key (att_date, period, session, student_id)
+);
+create index if not exists attendance_student_idx on public.attendance (att_date, student_id);
+create index if not exists attendance_session_idx on public.attendance (session, att_date);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['relief'] loop
+    execute format('drop trigger if exists %I_touch on public.%I', t, t);
+    execute format('create trigger %I_touch before update on public.%I for each row execute function public.set_updated_at()', t, t);
+  end loop;
+end $$;
+
+-- ===== Who is who ==========================================================
+-- ADMIN (Google sign-in) or a teacher who typed the right passcode.
+create or replace function public._who(p_code text, p_pass text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare v text;
+begin
+  if public.is_admin() then return 'ADMIN'; end if;
+  v := public._verify_teacher(p_code, p_pass);
+  if v is null then raise exception 'Wrong teacher code or passcode'; end if;
+  return v;
+end $$;
+
+-- Coordinator rule written by the admin in the app (settings row "access").
+-- p_perm: Attendance | Relief | Timetable.  p_target: the teacher whose records are touched.
+create or replace function public._coord_can(p_code text, p_perm text, p_target text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare a jsonb; c jsonb;
+begin
+  select data into a from public.settings where id = 'access';
+  if a is null then return false; end if;
+  c := a -> 'Coordinators' -> p_code;
+  if c is null or jsonb_typeof(c) <> 'object' then return false; end if;
+  if coalesce(c ->> p_perm, 'false') <> 'true' then return false; end if;
+  if p_target is null or p_target = p_code then return true; end if;
+  if exists (select 1 from jsonb_array_elements_text(coalesce(c -> 'Teachers', '[]'::jsonb)) t where t = p_target) then return true; end if;
+  return exists (
+    select 1 from jsonb_array_elements(coalesce(a -> 'Departments', '[]'::jsonb)) d
+    where (d ->> 'id') in (select jsonb_array_elements_text(coalesce(c -> 'Depts', '[]'::jsonb)))
+      and exists (select 1 from jsonb_array_elements_text(coalesce(d -> 'members', '[]'::jsonb)) m where m = p_target)
+  );
+end $$;
+
+create or replace function public._att_allowed(p_who text, p_session text, p_date date, p_period int) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare o text; h text;
+begin
+  if p_who = 'ADMIN' then return true; end if;
+  if p_session like 'HR:%' then
+    select homeroom_teacher_code into h from public.classes where class_id = substr(p_session, 4);
+    if h is null or h = '' then return false; end if;
+    return h = p_who or public._coord_can(p_who, 'Attendance', h);
+  end if;
+  select teacher_code into o from public.teaching_assignments where id = p_session;
+  if o is null then return false; end if;
+  if o = p_who or public._coord_can(p_who, 'Attendance', o) then return true; end if;
+  if p_date is null then return false; end if;
+  return exists (
+    select 1 from public.relief r
+    where r.rel_date = p_date::text and r.period = p_period and r.relief_code = p_who
+      and r.entries @> jsonb_build_array(jsonb_build_object('AssignmentId', p_session))
+  );
+end $$;
+
+-- ===== Attendance: save ====================================================
+-- p_rows: [{ "d": "2026-12-16", "p": 3, "s": "<assignment id | HR:class>", "i": "<student id>", "st": "P|A|L|E|" }]
+-- st empty = remove the mark.
+create or replace function public.att_save(p_code text, p_pass text, p_rows jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_who text; r jsonb; v_d date; v_p int; v_s text; v_i text; v_st text; v_owner text; n int := 0; ok jsonb := '{}'::jsonb; k text;
+begin
+  v_who := public._who(p_code, p_pass);
+  perform public._lock_check('Attendance', v_who);
+  if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > 600 then raise exception 'Too many rows at once'; end if;
+  for r in select * from jsonb_array_elements(p_rows) loop
+    v_d := (r ->> 'd')::date; v_p := (r ->> 'p')::int; v_s := r ->> 's'; v_i := r ->> 'i'; v_st := coalesce(r ->> 'st', '');
+    if v_p not between 0 and 9 then raise exception 'Bad period'; end if;
+    if v_d > (now() at time zone 'Asia/Kuala_Lumpur')::date + 1 then raise exception 'You cannot mark a future day'; end if;
+    if (v_s like 'HR:%') <> (v_p = 0) then raise exception 'Homeroom is period 0'; end if;
+    k := v_d::text || '|' || v_p || '|' || v_s;
+    if not jsonb_exists(ok, k) then
+      if not public._att_allowed(v_who, v_s, v_d, v_p) then raise exception 'You cannot mark this lesson (%)', v_s; end if;
+      ok := ok || jsonb_build_object(k, true);
+    end if;
+    if v_st = '' then
+      delete from public.attendance where att_date = v_d and period = v_p and session = v_s and student_id = v_i;
+    else
+      if v_st not in ('P', 'A', 'L', 'E') then raise exception 'Bad status'; end if;
+      if v_s like 'HR:%' then
+        select coalesce(homeroom_teacher_code, '') into v_owner from public.classes where class_id = substr(v_s, 4);
+      else
+        select teacher_code into v_owner from public.teaching_assignments where id = v_s;
+      end if;
+      insert into public.attendance (att_date, period, session, student_id, status, owner_code, marked_by, marked_at)
+      values (v_d, v_p, v_s, v_i, v_st, coalesce(v_owner, ''), case when v_who = 'ADMIN' then 'Admin' else v_who end, now())
+      on conflict (att_date, period, session, student_id)
+      do update set status = excluded.status, marked_by = excluded.marked_by, marked_at = now();
+    end if;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- ===== Attendance: what was already marked on one day for some students (used for prefill) ====
+create or replace function public.att_day(p_code text, p_pass text, p_date date, p_ids text[]) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_who text;
+begin
+  v_who := public._who(p_code, p_pass);
+  if coalesce(array_length(p_ids, 1), 0) > 600 then raise exception 'Too many students'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('p', a.period, 's', a.session, 'i', a.student_id, 'st', a.status, 'by', a.marked_by))
+    from public.attendance a where a.att_date = p_date and a.student_id = any (p_ids)
+  ), '[]'::jsonb);
+end $$;
+
+-- ===== Attendance: one line per lesson marked on a day (counts) ============
+create or replace function public.att_overview(p_code text, p_pass text, p_date date) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_who text;
+begin
+  v_who := public._who(p_code, p_pass);
+  return coalesce((
+    select jsonb_agg(x) from (
+      select jsonb_build_object('p', period, 's', session, 'owner', max(owner_code), 'by', max(marked_by),
+        'n', count(*), 'P', count(*) filter (where status = 'P'), 'A', count(*) filter (where status = 'A'),
+        'L', count(*) filter (where status = 'L'), 'E', count(*) filter (where status = 'E')) as x
+      from public.attendance where att_date = p_date group by period, session
+    ) q
+  ), '[]'::jsonb);
+end $$;
+
+-- ===== Attendance: one lesson (or one homeroom) over a date range (monthly export) ====
+create or replace function public.att_range(p_code text, p_pass text, p_from date, p_to date, p_session text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_who text;
+begin
+  v_who := public._who(p_code, p_pass);
+  if p_to - p_from > 62 then raise exception 'Choose at most two months'; end if;
+  if not public._att_allowed(v_who, p_session, null, null) then raise exception 'You cannot read this attendance'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('d', a.att_date, 'p', a.period, 'i', a.student_id, 'st', a.status, 'by', a.marked_by) order by a.att_date, a.period)
+    from public.attendance a where a.session = p_session and a.att_date between p_from and p_to
+  ), '[]'::jsonb);
+end $$;
+
+-- ===== Relief: save and delete =============================================
+-- p_items: [{ "id": "...", "doc": { "Date": "2026-12-16", "Period": 3, "AbsentCode": "ABC", "ReliefCode": "XYZ", "Entries": [...], "Note": "" } }]
+-- (relief_save lives in the v8 section below; it also tells the relief teacher.)
+
+create or replace function public.relief_delete(p_code text, p_pass text, p_ids text[]) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_who text; n int;
+begin
+  v_who := public._who(p_code, p_pass);
+  perform public._lock_check('Relief', v_who);
+  if v_who <> 'ADMIN' and not public._coord_can(v_who, 'Relief', v_who) then raise exception 'You do not have access to relief'; end if;
+  delete from public.relief where id = any (p_ids);
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+-- ===== Timetable: coordinators can edit the timetable of teachers in their group ======
+-- (replaces teacher_save_slots; a teacher still edits only their own, a coordinator also the teachers the admin gave them)
+create or replace function public.teacher_save_slots(p_code text, p_pass text, p_items jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_code text; it jsonb; d jsonb; v_id text; v_owner text; v_entries jsonb; v_color text; v_target text; n int := 0;
+begin
+  v_code := public._verify_teacher(p_code, p_pass);
+  if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  perform public._lock_check('Timetable', v_code);
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 200 then raise exception 'Too many items'; end if;
+  for it in select * from jsonb_array_elements(p_items) loop
+    v_id := it ->> 'id'; d := it -> 'doc';
+    if coalesce(v_id, '') = '' or length(v_id) > 200 or jsonb_typeof(d) <> 'object' then raise exception 'Bad item'; end if;
+    v_target := d ->> 'TeacherCode';
+    if v_target is distinct from v_code and not public._coord_can(v_code, 'Timetable', v_target) then raise exception 'You can only change your own timetable'; end if;
+    if d ->> 'Day' not in ('Mo', 'Tu', 'We', 'Th', 'Fr') or (d ->> 'Period')::int not between 0 and 9 then raise exception 'Bad day or period'; end if;
+    v_entries := coalesce(d -> 'Entries', '[]'::jsonb);
+    if jsonb_typeof(v_entries) <> 'array' or jsonb_array_length(v_entries) > 12 then raise exception 'Too many entries in one period'; end if;
+    v_color := coalesce(d ->> 'Color', '');
+    if v_color <> '' and v_color !~ '^#[0-9a-fA-F]{6}$' then raise exception 'Bad colour'; end if;
+    select teacher_code into v_owner from public.timetable where id = v_id;
+    if v_owner is not null and v_owner <> v_target then raise exception 'That slot belongs to another teacher'; end if;
+    insert into public.timetable (id, teacher_code, day, period, entries, color)
+    values (v_id, v_target, d ->> 'Day', (d ->> 'Period')::int, v_entries, v_color)
+    on conflict (id) do update set entries = excluded.entries, color = excluded.color, updated_at = now();
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- ===== Access rules ========================================================
+alter table public.relief enable row level security;
+alter table public.attendance enable row level security;
+
+revoke all on public.attendance from anon;
+revoke insert, update, delete, truncate, references, trigger on public.relief from anon;
+grant select on public.relief to anon, authenticated;
+grant select, insert, update, delete on public.relief, public.attendance to authenticated;
+
+drop policy if exists relief_read on public.relief;
+create policy relief_read on public.relief for select to anon, authenticated using (true);
+drop policy if exists relief_admin on public.relief;
+create policy relief_admin on public.relief for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists attendance_admin on public.attendance;
+create policy attendance_admin on public.attendance for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+revoke all on function public._who(text, text), public._coord_can(text, text, text), public._att_allowed(text, text, date, int) from public, anon, authenticated;
+revoke all on function public.att_save(text, text, jsonb), public.att_day(text, text, date, text[]), public.att_overview(text, text, date),
+  public.att_range(text, text, date, date, text), public.relief_delete(text, text, text[]),
+  public.teacher_save_slots(text, text, jsonb) from public;
+grant execute on function public.att_save(text, text, jsonb), public.att_day(text, text, date, text[]), public.att_overview(text, text, date),
+  public.att_range(text, text, date, date, text), public.relief_delete(text, text, text[]),
+  public.teacher_save_slots(text, text, jsonb) to anon, authenticated;
+
+-- ===== Live updates for relief =============================================
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'relief') then
+    alter publication supabase_realtime add table public.relief;
+  end if;
+exception when undefined_object then null;
+end $$;
+
+
+-- ===== v8: feedback, notifications, sports and COCU (same as update-v8.sql) =====
+
+-- ===== Feedback (read only by the admin) ===================================
+create table if not exists public.feedback (
+  id text primary key default gen_random_uuid()::text,
+  by_code text not null default '',            -- teacher short name, or Admin
+  message text not null default '',
+  page text not null default '',               -- the tab the person was on
+  status text not null default 'new',          -- new | done
+  created_at timestamptz not null default now()
+);
+create index if not exists feedback_by_idx on public.feedback (by_code, created_at);
+
+-- ===== Notifications =======================================================
+create table if not exists public.notifications (
+  id text primary key default gen_random_uuid()::text,
+  title text not null default '',
+  body text not null default '',
+  tab text not null default '',                -- optional tab to open when tapped
+  kind text not null default 'note',           -- note | relief | template name
+  to_all boolean not null default true,
+  to_codes text[] not null default '{}',       -- used when to_all is false
+  by_code text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists notifications_created_idx on public.notifications (created_at desc);
+
+create table if not exists public.notification_reads (
+  notif_id text not null references public.notifications (id) on delete cascade,
+  teacher_code text not null,
+  read_at timestamptz not null default now(),
+  primary key (notif_id, teacher_code)
+);
+
+alter table public.feedback enable row level security;
+alter table public.notifications enable row level security;
+alter table public.notification_reads enable row level security;
+revoke all on public.feedback, public.notifications, public.notification_reads from anon;
+grant select, insert, update, delete on public.feedback, public.notifications, public.notification_reads to authenticated;
+drop policy if exists feedback_admin on public.feedback;
+create policy feedback_admin on public.feedback for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists notifications_admin on public.notifications;
+create policy notifications_admin on public.notifications for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists notification_reads_admin on public.notification_reads;
+create policy notification_reads_admin on public.notification_reads for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- ===== Feedback: send (with a spam limit) ==================================
+-- At most 1 message per 30 seconds, 3 per hour and 8 per day for each person; the same text twice in a day is refused.
+create or replace function public.feedback_submit(p_code text, p_pass text, p_message text, p_page text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_who text; v_name text; m text; n_hour int; n_day int; last_at timestamptz;
+begin
+  v_who := public._who(p_code, p_pass);
+  v_name := case when v_who = 'ADMIN' then 'Admin' else v_who end;
+  m := btrim(coalesce(p_message, ''));
+  if length(m) < 3 then raise exception 'Please write a little more.'; end if;
+  if length(m) > 1000 then raise exception 'Please keep it under 1000 characters.'; end if;
+  select max(created_at) into last_at from public.feedback where by_code = v_name;
+  if last_at is not null and last_at > now() - interval '30 seconds' then raise exception 'Please wait a moment before sending another message.'; end if;
+  select count(*) into n_hour from public.feedback where by_code = v_name and created_at > now() - interval '1 hour';
+  if n_hour >= 3 then raise exception 'You have sent 3 messages in the last hour. Please try again later.'; end if;
+  select count(*) into n_day from public.feedback where by_code = v_name and created_at > now() - interval '1 day';
+  if n_day >= 8 then raise exception 'You have reached today''s limit of 8 messages. Please try again tomorrow.'; end if;
+  if exists (select 1 from public.feedback where by_code = v_name and message = m and created_at > now() - interval '1 day') then
+    raise exception 'You already sent this message today.';
+  end if;
+  insert into public.feedback (by_code, message, page) values (v_name, m, left(coalesce(p_page, ''), 40));
+  return jsonb_build_object('ok', true, 'left_hour', 2 - n_hour, 'left_day', 7 - n_day);
+end $$;
+
+-- ===== Notifications: send (admin only), list (for me), mark read ==========
+create or replace function public.notif_send(p_code text, p_pass text, p_title text, p_body text, p_tab text, p_to text[], p_kind text) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_who text; v_id text; v_codes text[];
+begin
+  v_who := public._who(p_code, p_pass);
+  if v_who <> 'ADMIN' then raise exception 'Only the admin can send notifications'; end if;
+  if btrim(coalesce(p_title, '')) = '' then raise exception 'Write a title.'; end if;
+  v_codes := coalesce(p_to, '{}');
+  if array_length(v_codes, 1) > 120 then raise exception 'Too many recipients'; end if;
+  insert into public.notifications (title, body, tab, kind, to_all, to_codes, by_code)
+  values (left(btrim(p_title), 120), left(coalesce(p_body, ''), 1500), left(coalesce(p_tab, ''), 30), left(coalesce(nullif(p_kind, ''), 'note'), 30),
+          coalesce(array_length(v_codes, 1), 0) = 0, v_codes, 'Admin')
+  returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function public.notif_list(p_code text, p_pass text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_code text;
+begin
+  v_code := public._verify_teacher(p_code, p_pass);
+  if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  return coalesce((
+    select jsonb_agg(x order by (x ->> 'at') desc) from (
+      select jsonb_build_object('id', n.id, 'title', n.title, 'body', n.body, 'tab', n.tab, 'kind', n.kind, 'at', n.created_at,
+        'read', exists (select 1 from public.notification_reads r where r.notif_id = n.id and r.teacher_code = v_code)) as x
+      from public.notifications n
+      where (n.to_all or v_code = any (n.to_codes)) and n.created_at > now() - interval '60 days'
+      order by n.created_at desc limit 60
+    ) q
+  ), '[]'::jsonb);
+end $$;
+
+create or replace function public.notif_read(p_code text, p_pass text, p_ids text[]) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_code text; n int;
+begin
+  v_code := public._verify_teacher(p_code, p_pass);
+  if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  insert into public.notification_reads (notif_id, teacher_code)
+  select n2.id, v_code from public.notifications n2
+  where n2.id = any (p_ids) and (n2.to_all or v_code = any (n2.to_codes))
+  on conflict do nothing;
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+-- ===== Relief: same as v7, and the relief teacher gets a notification =======
+create or replace function public.relief_save(p_code text, p_pass text, p_items jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_who text; it jsonb; d jsonb; v_id text; v_date date; v_p int; v_ab text; v_re text; v_day text; n int := 0; v_old text; v_what text;
+begin
+  v_who := public._who(p_code, p_pass);
+  perform public._lock_check('Relief', v_who);
+  if v_who <> 'ADMIN' and not public._coord_can(v_who, 'Relief', v_who) then raise exception 'You do not have access to relief'; end if;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 60 then raise exception 'Too many items'; end if;
+  for it in select * from jsonb_array_elements(p_items) loop
+    v_id := it ->> 'id'; d := it -> 'doc';
+    if coalesce(v_id, '') = '' or length(v_id) > 200 or jsonb_typeof(d) <> 'object' then raise exception 'Bad item'; end if;
+    v_date := (d ->> 'Date')::date; v_p := (d ->> 'Period')::int; v_ab := d ->> 'AbsentCode'; v_re := d ->> 'ReliefCode';
+    if v_p not between 1 and 9 then raise exception 'Bad period'; end if;
+    if v_ab = v_re then raise exception 'The relief teacher cannot be the absent teacher'; end if;
+    if not exists (select 1 from public.staff where teacher_code = v_ab) or not exists (select 1 from public.staff where teacher_code = v_re) then raise exception 'Unknown teacher'; end if;
+    v_day := (array['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'])[extract(isodow from v_date)::int];
+    if exists (select 1 from public.timetable t where t.teacher_code = v_re and t.day = v_day and t.period = v_p and jsonb_array_length(t.entries) > 0) then
+      raise exception '% already has a lesson in period % on that day', v_re, v_p;
+    end if;
+    if exists (select 1 from public.relief r where r.rel_date = v_date::text and r.period = v_p and r.relief_code = v_re and r.id <> v_id) then
+      raise exception '% already has relief in period % on that day', v_re, v_p;
+    end if;
+    select relief_code into v_old from public.relief where id = v_id;
+    insert into public.relief (id, rel_date, period, absent_code, relief_code, entries, note, by_code)
+    values (v_id, v_date::text, v_p, v_ab, v_re, coalesce(d -> 'Entries', '[]'::jsonb), left(coalesce(d ->> 'Note', ''), 300), case when v_who = 'ADMIN' then 'Admin' else v_who end)
+    on conflict (id) do update set relief_code = excluded.relief_code, entries = excluded.entries, note = excluded.note, by_code = excluded.by_code, updated_at = now();
+    if v_old is distinct from v_re then
+      v_what := coalesce((select string_agg(distinct (e ->> 'SubjectID') || ' ' || coalesce(nullif(e ->> 'Class', ''), 'Gr ' || (e ->> 'Grade')), ', ')
+                          from jsonb_array_elements(coalesce(d -> 'Entries', '[]'::jsonb)) e), 'a lesson');
+      insert into public.notifications (title, body, tab, kind, to_all, to_codes, by_code)
+      values ('Relief duty', 'Please cover ' || v_ab || '''s lesson (' || v_what || ') in period ' || v_p || ' on ' || to_char(v_date, 'Dy DD Mon YYYY') || '.' ||
+              case when coalesce(d ->> 'Note', '') <> '' then ' Note: ' || left(d ->> 'Note', 300) else '' end,
+              'attendance', 'relief', false, array[v_re], case when v_who = 'ADMIN' then 'Admin' else v_who end);
+    end if;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- ===== Sports and COCU: house, club / society, sports / games, uniform body ====
+-- p_rows: [{ "id": "<student id>", "house": "Red", "club": "Debate", "sports": "Football", "uniform": "Scout" }]
+-- Allowed for the admin and for a coordinator the admin gave the "Sports and COCU" permission.
+create or replace function public.cocu_save(p_code text, p_pass text, p_rows jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_who text; r jsonb; n int := 0;
+begin
+  v_who := public._who(p_code, p_pass);
+  perform public._lock_check('Cocu', v_who);
+  if v_who <> 'ADMIN' and not public._coord_can(v_who, 'Cocu', null) then raise exception 'You do not have access to sports and COCU'; end if;
+  if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > 600 then raise exception 'Too many rows at once'; end if;
+  for r in select * from jsonb_array_elements(p_rows) loop
+    update public.students s set
+      sport_house = left(coalesce(r ->> 'house', s.sport_house), 60),
+      club = left(coalesce(r ->> 'club', s.club), 80),
+      props = coalesce(s.props, '{}'::jsonb)
+        || jsonb_build_object('Sports / games', left(coalesce(r ->> 'sports', coalesce(s.props ->> 'Sports / games', '')), 80),
+                              'Uniform body', left(coalesce(r ->> 'uniform', coalesce(s.props ->> 'Uniform body', '')), 80),
+                              'Elite club', left(coalesce(r ->> 'elite', coalesce(s.props ->> 'Elite club', '')), 80)),
+      updated_at = now()
+    where s.student_id = r ->> 'id';
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+-- ===== v9: each teacher's own subject colours (same as update-v9.sql) =====
+-- Kept in the settings row "tcolors": { "<teacher code>": { "ISL|10": "#aabbcc" } }. A teacher can only change their own entry.
+create or replace function public.teacher_colors_save(p_code text, p_pass text, p_colors jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_who text; k text; v text; clean jsonb := '{}'::jsonb; n int := 0;
+begin
+  v_who := public._who(p_code, p_pass);
+  if v_who = 'ADMIN' then raise exception 'The admin saves colours from the admin screen'; end if;
+  if p_colors is null or jsonb_typeof(p_colors) <> 'object' then raise exception 'Bad colours'; end if;
+  for k, v in select key, value #>> '{}' from jsonb_each(p_colors) loop
+    if length(k) > 40 or v !~ '^#[0-9a-fA-F]{6}$' then continue; end if;
+    clean := clean || jsonb_build_object(k, lower(v));
+    n := n + 1;
+    if n >= 200 then exit; end if;
+  end loop;
+  insert into public.settings (id, data, updated_at) values ('tcolors', jsonb_build_object(v_who, clean), now())
+  on conflict (id) do update
+    set data = jsonb_set(coalesce(public.settings.data, '{}'::jsonb), array[v_who], clean, true), updated_at = now();
+  return n;
+end $$;
+
+-- ===== Access to the functions ==============================================
+revoke all on function public.feedback_submit(text, text, text, text), public.notif_send(text, text, text, text, text, text[], text),
+  public.notif_list(text, text), public.notif_read(text, text, text[]), public.relief_save(text, text, jsonb), public.cocu_save(text, text, jsonb), public.teacher_colors_save(text, text, jsonb) from public;
+grant execute on function public.feedback_submit(text, text, text, text), public.notif_send(text, text, text, text, text, text[], text),
+  public.notif_list(text, text), public.notif_read(text, text, text[]), public.relief_save(text, text, jsonb), public.cocu_save(text, text, jsonb), public.teacher_colors_save(text, text, jsonb) to anon, authenticated;
+
+-- ===== Marks =====
+create table if not exists public.assessments (
+  id text primary key,
+  subject_id text not null,
+  grade int not null,
+  name text not null,
+  type text not null default '',
+  max_mark numeric not null default 100 check (max_mark > 0),
+  term text not null default '',
+  assess_date text not null default '',
+  created_by text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists assessments_sg_idx on public.assessments (subject_id, grade);
+
+create table if not exists public.marks (
+  assessment_id text not null references public.assessments(id) on delete cascade,
+  student_id text not null,
+  score numeric,
+  absent boolean not null default false,
+  entered_by text not null default '',
+  updated_at timestamptz not null default now(),
+  primary key (assessment_id, student_id)
+);
+create index if not exists marks_student_idx on public.marks (student_id);
+
+alter table public.assessments enable row level security;
+alter table public.marks enable row level security;
+
+drop policy if exists assessments_read on public.assessments;
+create policy assessments_read on public.assessments for select to anon, authenticated using (true);
+drop policy if exists assessments_admin on public.assessments;
+create policy assessments_admin on public.assessments for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists marks_admin on public.marks;
+create policy marks_admin on public.marks for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+revoke all on public.marks from anon;
+revoke all on public.assessments from anon;
+grant select on public.assessments to anon;
+grant select, insert, update, delete on public.assessments, public.marks to authenticated;
+
+-- ===== helpers ===============================================================
+-- Who is calling: '*' for the admin, the TeacherCode for a teacher, error otherwise.
+create or replace function public._marks_actor(p_code text, p_pass text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare v text;
+begin
+  if public.is_admin() then return '*'; end if;
+  v := public._verify_teacher(p_code, p_pass);
+  if v is null then raise exception 'Sign in as a teacher or admin first'; end if;
+  return v;
+end $$;
+
+-- May this actor enter marks for this student in this subject?
+create or replace function public._marks_can_edit(p_actor text, p_subject text, p_grade int, p_student text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare s public.students%rowtype; v_name text;
+begin
+  if p_actor = '*' then return true; end if;
+  select * into s from public.students where student_id = p_student;
+  if not found or s.grade is distinct from p_grade then return false; end if;
+  select name into v_name from public.subjects where subject_id = p_subject;
+  return exists (
+    select 1 from public.teaching_assignments ta
+    where ta.teacher_code = p_actor and ta.subject_id = p_subject and ta.grade = p_grade and not ta.removed
+      and ( ta.class = s.class
+         or (ta.class = '' and ta.group_code = 'ALL')
+         or (ta.class = '' and ta.group_code <> '' and (s.enrolled_subjects ->> v_name) = ta.group_code) ));
+end $$;
+
+-- ===== read all marks of one grade (teachers and admin) ======================
+create or replace function public.marks_fetch(p_code text, p_pass text, p_grade int) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_actor text; v jsonb;
+begin
+  v_actor := public._marks_actor(p_code, p_pass);
+  select coalesce(jsonb_agg(jsonb_build_array(m.assessment_id, m.student_id, m.score, m.absent)), '[]'::jsonb) into v
+  from public.marks m join public.assessments a on a.id = m.assessment_id
+  where a.grade = p_grade;
+  return v;
+end $$;
+
+-- ===== save marks: p_items = [{ "a": assessmentId, "s": studentId, "v": number|null, "ab": bool }] ====
+create or replace function public.marks_save(p_code text, p_pass text, p_items jsonb) returns int
+language plpgsql security definer set search_path = public as $$
+declare v_actor text; it jsonb; ass public.assessments%rowtype; v_score numeric; v_abs boolean; n int := 0; v_sum text;
+begin
+  v_actor := public._marks_actor(p_code, p_pass);
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 400 then raise exception 'Too many marks in one save'; end if;
+  for it in select * from jsonb_array_elements(p_items) loop
+    select * into ass from public.assessments where id = it->>'a';
+    if not found then raise exception 'Unknown assessment'; end if;
+    if not public._marks_can_edit(v_actor, ass.subject_id, ass.grade, it->>'s') then
+      raise exception 'You can only enter marks for your own classes (student %)', it->>'s';
+    end if;
+    v_score := case when jsonb_typeof(it->'v') = 'number' then (it->>'v')::numeric else null end;
+    v_abs := coalesce((it->>'ab')::boolean, false);
+    if v_score is not null and (v_score < 0 or v_score > ass.max_mark) then
+      raise exception 'Mark % is outside 0 to % for %', v_score, ass.max_mark, ass.name;
+    end if;
+    if v_score is null and not v_abs then
+      delete from public.marks where assessment_id = ass.id and student_id = it->>'s';
+    else
+      insert into public.marks (assessment_id, student_id, score, absent, entered_by)
+      values (ass.id, it->>'s', case when v_abs then null else v_score end, v_abs, case when v_actor = '*' then 'ADMIN' else v_actor end)
+      on conflict (assessment_id, student_id) do update
+        set score = excluded.score, absent = excluded.absent, entered_by = excluded.entered_by, updated_at = now();
+    end if;
+    n := n + 1;
+  end loop;
+  if n > 0 then
+    v_sum := 'Saved ' || n || ' mark(s)';
+    insert into public.activity_log (id, actor, role, action, summary, at_time, teacher_code)
+    values (gen_random_uuid()::text, case when v_actor = '*' then 'Admin' else v_actor end,
+            case when v_actor = '*' then 'admin' else 'teacher' end, 'marks.save', v_sum, now()::text,
+            case when v_actor = '*' then '' else v_actor end);
+  end if;
+  return n;
+end $$;
+
+-- ===== create / change an assessment =========================================
+-- p_doc = { id, subject_id, grade, name, type, max_mark, term, date }
+create or replace function public.marks_save_assessment(p_code text, p_pass text, p_doc jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_actor text; v_id text; v_grade int; v_sub text; v_max numeric; v_old public.assessments%rowtype; v_name text;
+begin
+  v_actor := public._marks_actor(p_code, p_pass);
+  v_id := left(coalesce(p_doc->>'id', ''), 80);
+  v_sub := p_doc->>'subject_id';
+  v_grade := nullif(p_doc->>'grade', '')::int;
+  v_name := left(btrim(coalesce(p_doc->>'name', '')), 80);
+  v_max := coalesce(nullif(p_doc->>'max_mark', '')::numeric, 0);
+  if v_id = '' or v_name = '' or v_max <= 0 or v_grade is null then raise exception 'Name, maximum mark and grade are needed'; end if;
+  if not exists (select 1 from public.subjects where subject_id = v_sub) then raise exception 'Unknown subject'; end if;
+  if v_actor <> '*' and not exists (
+      select 1 from public.teaching_assignments ta
+      where ta.teacher_code = v_actor and ta.subject_id = v_sub and ta.grade = v_grade and not ta.removed) then
+    raise exception 'You do not teach this subject in this grade';
+  end if;
+  select * into v_old from public.assessments where id = v_id;
+  if found then
+    if v_old.subject_id <> v_sub or v_old.grade <> v_grade then raise exception 'Subject and grade cannot be changed'; end if;
+    if v_actor <> '*' and v_old.created_by <> v_actor then raise exception 'Only % (who made it) or the admin can change this', v_old.created_by; end if;
+    if exists (select 1 from public.marks where assessment_id = v_id and score > v_max) then
+      raise exception 'Some saved marks are higher than the new maximum';
+    end if;
+    update public.assessments set name = v_name, type = left(coalesce(p_doc->>'type', ''), 40), max_mark = v_max,
+      term = left(coalesce(p_doc->>'term', ''), 40), assess_date = left(coalesce(p_doc->>'date', ''), 20), updated_at = now()
+    where id = v_id;
+  else
+    insert into public.assessments (id, subject_id, grade, name, type, max_mark, term, assess_date, created_by)
+    values (v_id, v_sub, v_grade, v_name, left(coalesce(p_doc->>'type', ''), 40), v_max,
+            left(coalesce(p_doc->>'term', ''), 40), left(coalesce(p_doc->>'date', ''), 20), case when v_actor = '*' then 'ADMIN' else v_actor end);
+  end if;
+  return v_id;
+end $$;
+
+create or replace function public.marks_delete_assessment(p_code text, p_pass text, p_id text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_actor text; v_old public.assessments%rowtype;
+begin
+  v_actor := public._marks_actor(p_code, p_pass);
+  select * into v_old from public.assessments where id = p_id;
+  if not found then return; end if;
+  if v_actor <> '*' and v_old.created_by <> v_actor then raise exception 'Only % (who made it) or the admin can delete this', v_old.created_by; end if;
+  delete from public.assessments where id = p_id;
+  insert into public.activity_log (id, actor, role, action, summary, at_time, teacher_code)
+  values (gen_random_uuid()::text, case when v_actor = '*' then 'Admin' else v_actor end,
+          case when v_actor = '*' then 'admin' else 'teacher' end, 'marks.delete', left('Deleted assessment ' || v_old.name || ' (' || v_old.subject_id || ' G' || v_old.grade || ')', 300),
+          now()::text, case when v_actor = '*' then '' else v_actor end);
+end $$;
+
+revoke all on function public._marks_actor(text, text), public._marks_can_edit(text, text, int, text) from public, anon, authenticated;
+revoke all on function public.marks_fetch(text, text, int), public.marks_save(text, text, jsonb),
+  public.marks_save_assessment(text, text, jsonb), public.marks_delete_assessment(text, text, text) from public;
+grant execute on function public.marks_fetch(text, text, int), public.marks_save(text, text, jsonb),
+  public.marks_save_assessment(text, text, jsonb), public.marks_delete_assessment(text, text, text) to anon, authenticated;
+
+-- Marks setup row (types, weights, bands) - the app fills it in; this just gives sensible defaults.
+insert into public.settings (id, data) values ('marks', '{
+  "Types": [{"name":"Quiz","weight":20},{"name":"Test","weight":30},{"name":"Final","weight":50}],
+  "Terms": ["Term 1","Term 2","Term 3"],
+  "PassMark": 50,
+  "Bands": [{"grade":"A*","min":90},{"grade":"A","min":80},{"grade":"B","min":70},{"grade":"C","min":60},{"grade":"D","min":50},{"grade":"E","min":40},{"grade":"U","min":0}]
+}'::jsonb) on conflict (id) do nothing;
+
+-- ===== Student records: signed-in staff only (v12) =====
+-- Signed-in teachers and staff (code + passcode), or the admin, get the student list from this function.
+create or replace function public.staff_students(p_code text, p_pass text) returns setof public.students
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform public._who(p_code, p_pass);   -- stops here when the passcode is wrong
+  return query select * from public.students order by student_id;
+end $$;
+revoke all on function public.staff_students(text, text) from public;
+grant execute on function public.staff_students(text, text) to anon, authenticated;
+
+-- Visitors can no longer read the table. The admin still can (rule "students_admin").
+drop policy if exists students_read on public.students;
+
+-- ===== Sign in with Microsoft (v13) =====
+-- Which school Microsoft account belongs to which teacher code. Only the admin can read or change this table.
+create table if not exists public.staff_logins (
+  teacher_code text primary key references public.staff (teacher_code) on delete cascade on update cascade,
+  email text not null unique,
+  linked_at timestamptz not null default now()
+);
+alter table public.staff_logins enable row level security;
+revoke all on public.staff_logins from anon;
+grant select, insert, update, delete on public.staff_logins to authenticated;
+drop policy if exists staff_logins_admin on public.staff_logins;
+create policy staff_logins_admin on public.staff_logins for all to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+
+-- The email of the person signed in now, only when they really signed in through Microsoft.
+create or replace function public._ms_email() returns text
+language sql stable security definer set search_path = public, auth as $$
+  select lower(btrim(i.identity_data ->> 'email'))
+  from auth.identities i join auth.users u on u.id = i.user_id
+  where i.user_id = auth.uid() and i.provider = 'azure' and u.email_confirmed_at is not null
+    and coalesce(i.identity_data ->> 'email', '') <> ''
+    and coalesce(auth.jwt() -> 'amr', '[]'::jsonb) @> '[{"method":"oauth"}]'::jsonb
+  order by i.last_sign_in_at desc nulls last
+  limit 1;
+$$;
+revoke all on function public._ms_email() from public, anon, authenticated;
+
+-- Same check as before (code + passcode), plus the word @microsoft in place of a passcode,
+-- which only works together with a Microsoft sign-in that is linked to that code.
+create or replace function public._verify_teacher(p_code text, p_pass text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare v_code text;
+begin
+  if coalesce(btrim(p_code), '') = '' or coalesce(btrim(p_pass), '') = '' then return null; end if;
+  if btrim(p_pass) = '@microsoft' then
+    select l.teacher_code into v_code from public.staff_logins l
+    where l.teacher_code = btrim(p_code) and l.email = public._ms_email();
+    return v_code;
+  end if;
+  select s.teacher_code into v_code
+  from public.staff s join public.staff_private sp on sp.teacher_code = s.teacher_code
+  where s.teacher_code = btrim(p_code)
+    and btrim(sp.teacher_id) <> ''
+    and lower(btrim(sp.teacher_id)) = lower(btrim(p_pass));
+  return v_code;
+end $$;
+revoke all on function public._verify_teacher(text, text) from public, anon, authenticated;
+
+-- Who is signed in with Microsoft: { email, code }. code is empty until the account is linked.
+create or replace function public.staff_microsoft_me() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('email', coalesce(e.email, ''), 'code', coalesce(l.teacher_code, ''))
+  from (select public._ms_email() as email) e left join public.staff_logins l on l.email = e.email;
+$$;
+
+-- First time only: the teacher proves who they are with their code and TeacherID, and the account is linked.
+create or replace function public.staff_microsoft_link(p_code text, p_pass text) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_email text; v_code text;
+begin
+  v_email := public._ms_email();
+  if v_email is null then raise exception 'Sign in with Microsoft first'; end if;
+  if btrim(coalesce(p_pass, '')) = '@microsoft' then raise exception 'Wrong teacher code or passcode'; end if;
+  v_code := public._verify_teacher(p_code, p_pass);
+  if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  if exists (select 1 from public.staff_logins where teacher_code = v_code and email <> v_email) then
+    raise exception 'That code is already linked to another Microsoft account. Ask the admin to remove the link first.';
+  end if;
+  if exists (select 1 from public.staff_logins where email = v_email and teacher_code <> v_code) then
+    raise exception 'Your Microsoft account is already linked to another code. Ask the admin to remove the link first.';
+  end if;
+  insert into public.staff_logins (teacher_code, email) values (v_code, v_email) on conflict do nothing;
+  if not exists (select 1 from public.staff_logins where teacher_code = v_code and email = v_email) then
+    raise exception 'Could not link the account. Please try again.';
+  end if;
+  insert into public.activity_log (id, actor, role, action, summary, at_time, teacher_code)
+  values (gen_random_uuid()::text, v_code, 'teacher', 'login', v_code || ' linked a Microsoft account (' || v_email || ')',
+          to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), v_code);
+  return v_code;
+end $$;
+
+revoke all on function public.staff_microsoft_me(), public.staff_microsoft_link(text, text) from public, anon;
+grant execute on function public.staff_microsoft_me(), public.staff_microsoft_link(text, text) to authenticated;
+
+-- ===== Student page (v14) =====
+-- 1. Exams: the student IDs inside each exam are now for signed-in staff only.
+create or replace function public.exam_list(p_code text, p_pass text) returns setof public.exam_timetable
+language plpgsql stable security definer set search_path = public as $$
+declare r public.exam_timetable; v_full boolean;
+begin
+  v_full := public.is_admin() or public._verify_teacher(p_code, p_pass) is not null;
+  for r in select * from public.exam_timetable order by exam_id loop
+    if not v_full then r.assigned_student_ids := '[]'::jsonb; end if;
+    return next r;
+  end loop;
+end $$;
+revoke all on function public.exam_list(text, text) from public;
+grant execute on function public.exam_list(text, text) to anon, authenticated;
+drop policy if exists exam_timetable_read on public.exam_timetable;   -- the admin rule stays
+
+-- 2. Wrong student IDs are counted per internet address, to slow down guessing.
+create table if not exists public.student_view_miss (
+  addr text not null,
+  at timestamptz not null default now()
+);
+create index if not exists student_view_miss_idx on public.student_view_miss (addr, at);
+alter table public.student_view_miss enable row level security;
+revoke all on public.student_view_miss from anon, authenticated;
+
+-- 3. One student's own page. Read only, one record at a time, initials instead of the name.
+create or replace function public.student_view(p_id text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_id text := upper(btrim(coalesce(p_id, '')));
+  v_addr text; v_hidden jsonb; st public.students; v_subjects jsonb; v_lessons jsonb; v_exams jsonb;
+begin
+  select coalesce(data -> 'HiddenTabs', '[]'::jsonb) into v_hidden from public.settings where id = 'app';
+  v_hidden := coalesce(v_hidden, '[]'::jsonb);
+  if v_hidden ? 'studentpage' then return jsonb_build_object('error', 'off'); end if;
+
+  begin
+    v_addr := coalesce(current_setting('request.headers', true)::jsonb ->> 'cf-connecting-ip',
+                       split_part(current_setting('request.headers', true)::jsonb ->> 'x-forwarded-for', ',', 1), '');
+  exception when others then v_addr := ''; end;
+  if (select count(*) from public.student_view_miss where addr = v_addr and at > now() - interval '15 minutes') >= 60 then
+    return jsonb_build_object('error', 'wait');
+  end if;
+
+  if v_id <> '' and length(v_id) <= 40 then
+    select * into st from public.students where upper(student_id) = v_id limit 1;
+  end if;
+  if st.student_id is null then
+    delete from public.student_view_miss where at < now() - interval '1 day';
+    insert into public.student_view_miss (addr) values (left(v_addr, 80));
+    return jsonb_build_object('error', 'unknown');
+  end if;
+
+  -- What the student takes, with the teacher: a whole-class teacher wins over a subject block.
+  with mine as (
+    select s.subject_id, s.name, e.value as grp,
+           exists (select 1 from public.teaching_assignments a where a.subject_id = s.subject_id and a.class = st.class
+                   and st.class <> '' and a.group_code = '' and not a.removed) as by_class
+    from jsonb_each_text(st.enrolled_subjects) e join public.subjects s on s.name = e.key
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('name', m.name, 'teacher', coalesce(t.names, '')) order by m.name), '[]'::jsonb)
+  into v_subjects
+  from mine m left join lateral (
+    select string_agg(distinct coalesce(nullif(sf.name, ''), a.teacher_code), ', ') as names
+    from public.teaching_assignments a left join public.staff sf on sf.teacher_code = a.teacher_code
+    where a.subject_id = m.subject_id and not a.removed
+      and case when m.by_class then a.class = st.class and a.group_code = ''
+               else a.group_code <> '' and (a.grade is null or a.grade = st.grade) and (a.group_code = m.grp or a.group_code = 'ALL') end
+  ) t on true;
+
+  -- Lessons from the teachers' timetables that belong to this student.
+  select coalesce(jsonb_agg(distinct jsonb_build_object('d', t.day, 'p', t.period, 's', s.name, 't', coalesce(nullif(sf.name, ''), t.teacher_code), 'v', coalesce(nullif(vn.name, ''), e ->> 'Venue', ''))), '[]'::jsonb)
+  into v_lessons
+  from public.timetable t
+  cross join lateral jsonb_array_elements(case when jsonb_typeof(t.entries) = 'array' then t.entries else '[]'::jsonb end) e
+  join public.subjects s on s.subject_id = e ->> 'SubjectID'
+  left join public.venues vn on vn.venue_id = e ->> 'Venue'
+  left join public.staff sf on sf.teacher_code = t.teacher_code
+  where case
+    when coalesce(e ->> 'Group', '') = 'ALL' then e ->> 'Grade' = st.grade::text
+    when coalesce(e ->> 'Group', '') <> '' then
+      coalesce(e ->> 'Grade', st.grade::text) = st.grade::text and st.enrolled_subjects ->> s.name = e ->> 'Group'
+      and not exists (select 1 from public.teaching_assignments a where a.subject_id = s.subject_id and a.class = st.class
+                      and st.class <> '' and a.group_code = '' and not a.removed)
+    else e ->> 'Class' = st.class and st.class <> '' and st.enrolled_subjects ? s.name
+  end;
+
+  -- Exams, unless the admin has switched the Exams tab off.
+  if v_hidden ? 'exams' then v_exams := null;
+  else
+    select coalesce(jsonb_agg(jsonb_build_object('s', coalesce(s.name, x.subject_id), 'n', x.paper_name, 'd', x.exam_date, 'a', x.start_time, 'b', x.end_time,
+      'v', case when x.extra ->> 'VenueMode' = 'class' then st.class else coalesce((
+             select string_agg(coalesce(nullif(vn.name, ''), i.id), ' / ' order by i.n)
+             from jsonb_array_elements_text(case when jsonb_typeof(x.extra -> 'VenueIDs') = 'array' and jsonb_array_length(x.extra -> 'VenueIDs') > 0
+                                                 then x.extra -> 'VenueIDs' else jsonb_build_array(x.venue_id) end) with ordinality i(id, n)
+             left join public.venues vn on vn.venue_id = i.id where i.id <> ''), '') end)
+      order by x.exam_date, x.start_time), '[]'::jsonb)
+    into v_exams
+    from public.exam_timetable x left join public.subjects s on s.subject_id = x.subject_id
+    where x.assigned_student_ids ? st.student_id;
+  end if;
+
+  return jsonb_build_object(
+    'id', st.student_id, 'class', st.class, 'grade', st.grade,
+    'initials', (select string_agg(left(w, 1), '. ' order by n) || '.' from regexp_split_to_table(btrim(st.name), '\s+') with ordinality q(w, n) where w <> '' and n <= 4),
+    'homeroom', coalesce((select coalesce(nullif(sf.name, ''), c.homeroom_teacher_code) from public.classes c
+                          left join public.staff sf on sf.teacher_code = c.homeroom_teacher_code where c.class_id = st.class), ''),
+    'subjects', v_subjects, 'lessons', v_lessons, 'exams', v_exams);
+end $$;
+revoke all on function public.student_view(text) from public;
+grant execute on function public.student_view(text) to anon, authenticated;
+
+-- ===== Only listed school emails can connect (v15). The admin fills the table staff_emails; the emails never go in this file =====
+-- 1. The staff email list. Only the admin can read or change it.
+create table if not exists public.staff_emails (
+  email text primary key check (email = lower(btrim(email))),
+  name text not null default ''
+);
+alter table public.staff_emails enable row level security;
+revoke all on public.staff_emails from anon;
+grant select, insert, update, delete on public.staff_emails to authenticated;
+drop policy if exists staff_emails_admin on public.staff_emails;
+create policy staff_emails_admin on public.staff_emails for all to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+
+-- 2. Only an email on that list can connect by itself (students have Microsoft accounts too).
+create or replace function public.staff_microsoft_link(p_code text, p_pass text) returns text
+language plpgsql security definer set search_path = public as $$
+declare v_email text; v_code text;
+begin
+  v_email := public._ms_email();
+  if v_email is null then raise exception 'Sign in with Microsoft first'; end if;
+  if not exists (select 1 from public.staff_emails where email = v_email) then
+    raise exception 'This Microsoft account is not on the staff list. Ask the admin to add it.';
+  end if;
+  if btrim(coalesce(p_pass, '')) = '@microsoft' then raise exception 'Wrong teacher code or passcode'; end if;
+  v_code := public._verify_teacher(p_code, p_pass);
+  if v_code is null then raise exception 'Wrong teacher code or passcode'; end if;
+  if exists (select 1 from public.staff_logins where teacher_code = v_code and email <> v_email) then
+    raise exception 'That code is already linked to another Microsoft account. Ask the admin to remove the link first.';
+  end if;
+  if exists (select 1 from public.staff_logins where email = v_email and teacher_code <> v_code) then
+    raise exception 'Your Microsoft account is already linked to another code. Ask the admin to remove the link first.';
+  end if;
+  insert into public.staff_logins (teacher_code, email) values (v_code, v_email) on conflict do nothing;
+  if not exists (select 1 from public.staff_logins where teacher_code = v_code and email = v_email) then
+    raise exception 'Could not link the account. Please try again.';
+  end if;
+  insert into public.activity_log (id, actor, role, action, summary, at_time, teacher_code)
+  values (gen_random_uuid()::text, v_code, 'teacher', 'login', v_code || ' linked a Microsoft account (' || v_email || ')',
+          to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), v_code);
+  return v_code;
+end $$;
+revoke all on function public.staff_microsoft_link(text, text) from public, anon;
+grant execute on function public.staff_microsoft_link(text, text) to authenticated;
+
+notify pgrst, 'reload schema';
 
 -- ===== Your admin Gmail (change this one line) ===============================
 insert into public.admins (email) values ('your-admin-email@gmail.com') on conflict (email) do nothing;

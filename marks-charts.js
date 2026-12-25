@@ -1,4 +1,4 @@
-/* IISM Marks - small hand-written SVG charts (no chart library needed) and "save as image". */
+/* Edu Studio Marks - small hand-written SVG charts (no chart library needed) and "save as image". */
 
 export const PALETTE = ['#0f5f5a', '#c9972b', '#1d5f96', '#b3261e', '#6b3fa0', '#1f7a46', '#b5560f', '#3d4f5c', '#b03a6b', '#5d6b1f'];
 const FONT = 'system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif';

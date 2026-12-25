@@ -157,8 +157,6 @@ const LEGACY_STREAM_CORE = {
   Physics: 'Science',
   'Environmental Management': 'Humanities'
 };
-const UPPER_LANGUAGE = ['Arabic Foreign Language', 'Malay Non Native', 'French'];
-const ENGLISH = ['English First Language', 'English Second Language'];
 
 /* ---------- Small helpers ---------- */
 
@@ -248,8 +246,6 @@ let SUBJECT_LIST = [];
 let HAS_SUBJECT_LIST = false;
 let SUBJ_NAME = {};
 let SUBJ_BY_NAME = {};
-/** Subjects restricted to some classes: subject name -> array of ClassIDs. */
-let ONLY_CLASSES = {};
 const hasOwnList = (sub) => !!sub && Array.isArray(sub.OfferedGrades) && (sub.OfferedGrades.length > 0 || sub.OfferedSet === true);
 const hasOwnGradeSetup = (sub, grade) => !!sub && sub.GradeSetup && typeof sub.GradeSetup === 'object' && Object.prototype.hasOwnProperty.call(sub.GradeSetup, String(grade));
 
@@ -265,13 +261,10 @@ export function setCoreOverrides(subjects, settings) {
   SUBJECT_LIST = list;
   HAS_SUBJECT_LIST = list.length > 0;
   SUBJ_NAME = {}; SUBJ_BY_NAME = {};
-  const oc = {};
   list.forEach((s) => {
     SUBJ_NAME[s.SubjectID] = s.Name;
     SUBJ_BY_NAME[s.Name] = s;
-    if (Array.isArray(s.OfferedClasses) && s.OfferedClasses.length) oc[s.Name] = s.OfferedClasses.slice();
   });
-  ONLY_CLASSES = oc;
 }
 
 /** Legacy built-in state for a subject in a grade (used only for subjects that have not been saved with GradeSetup yet). */

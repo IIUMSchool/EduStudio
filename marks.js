@@ -1,6 +1,6 @@
-/* IISM Marks - side app. Same database and same sign-in as the Edu Studio.
+/* Edu Studio Marks - side app. Same database and same sign-in as Edu Studio.
    Teachers key in raw marks for their own class/group only; everyone signed in can analyse and compare.
-   Marks are private: the public cannot read them (see marks-schema.sql). */
+   Marks are private: the public cannot read them (the marks functions in the database decide who may). */
 import { supabase, IS_CONFIGURED, LOAD_ERROR, MS_PASS, AUTH_ERROR } from './supabase-config.js';
 import { normaliseConfig, pct, gradeFor, mean, subjectResult, stats, distribution, rankMap, fmt, parseCell } from './marks-engine.js';
 import { barChart, groupedBar, lineChart, compareBars, downloadSvgAsPng, PALETTE } from './marks-charts.js';
@@ -35,14 +35,15 @@ function toast(msg, kind = 'info', ms = 4200) {
   setTimeout(() => t.remove(), ms + 400);
 }
 const modalStack = [];
-function openModal({ title, body, wide = false, footer = [], onOpen }) {
+function openModal({ title, body, wide = false, footer = [], onOpen, onClose }) {
+  const back = document.activeElement;
   const wrap = document.createElement('div');
   wrap.className = 'modal-backdrop';
   wrap.innerHTML = `<div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="modal-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">&times;</button></div>
       <div class="modal-body">${body}</div><div class="modal-foot"></div></div>`;
   $('#modal-root').appendChild(wrap);
-  const api = { el: wrap, body: $('.modal-body', wrap), close() { wrap.remove(); const i = modalStack.indexOf(api); if (i >= 0) modalStack.splice(i, 1); } };
+  const api = { el: wrap, body: $('.modal-body', wrap), close() { const i = modalStack.indexOf(api); if (i < 0) return; modalStack.splice(i, 1); wrap.remove(); if (onClose) onClose(); if (back && back.isConnected) back.focus(); } };
   const foot = $('.modal-foot', wrap);
   footer.forEach((b) => {
     const btn = document.createElement('button');
@@ -63,6 +64,18 @@ function openModal({ title, body, wide = false, footer = [], onOpen }) {
   if (first) first.focus();
   return api;
 }
+/** Yes / no question in the same style as the main app. */
+function confirmBox(text, okLabel = 'Continue') {
+  return new Promise((resolve) => {
+    let ok = false;
+    openModal({
+      title: 'Please confirm', body: `<p class="confirm-text">${esc(text)}</p>`,
+      footer: [{ label: 'Cancel' }, { label: okLabel, kind: 'danger', onClick: () => { ok = true; } }],
+      onClose: () => resolve(ok)
+    });
+  });
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && modalStack.length) modalStack[modalStack.length - 1].close(); });
 function printHtml(html, landscape = false) {
   const root = $('#print-root');
   root.innerHTML = html;
@@ -245,7 +258,7 @@ function openTeacherLogin() {
     title: 'Teacher sign in',
     body: `<div class="btn-row"><button type="button" class="btn" data-act="ms-login"><svg viewBox="0 0 21 21" width="16" height="16" aria-hidden="true"><path fill="#f25022" d="M0 0h10v10H0z"/><path fill="#7fba00" d="M11 0h10v10H11z"/><path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/></svg> Sign in with Microsoft</button></div>
       <p class="muted small">Or use your code and passcode:</p><div class="form-grid">
-      <div><label class="lbl" for="tl-code">Teacher code</label><select id="tl-code" class="cell-input">${opts(staff.map((s) => s.teacher_code), '', '- choose -')}</select></div>
+      <div><label class="lbl" for="tl-code">Teacher code</label><select id="tl-code" class="cell-input">${opts(staff.map((s) => s.teacher_code), '', 'Choose')}</select></div>
       <div><label class="lbl" for="tl-pass">Passcode</label><input id="tl-pass" class="cell-input" type="password" autocomplete="off" autocapitalize="characters" placeholder="Teacher ID"></div>
       <label class="check full"><input type="checkbox" id="tl-keep" checked> Keep me signed in</label></div>`,
     footer: [{ label: 'Cancel' }, {
@@ -289,8 +302,8 @@ function buildTabs() {
   nav.innerHTML = S.me ? tabList().map(([id, l]) => `<button class="tab" role="tab" type="button" data-tab="${id}" aria-selected="${S.tab === id}">${esc(l)}</button>`).join('') : '';
   nav.hidden = !S.me;
 }
-function setTab(id) {
-  if (V.mine.dirty.size && S.tab === 'mine' && id !== 'mine' && !confirm('You have unsaved marks. Leave without saving?')) return;
+async function setTab(id) {
+  if (V.mine.dirty.size && S.tab === 'mine' && id !== 'mine' && !(await confirmBox('You have unsaved marks. Leave without saving?', 'Leave'))) return;
   if (id !== 'mine') V.mine.dirty.clear();
   S.tab = id; buildTabs(); render();
 }
@@ -307,7 +320,7 @@ async function render() {
   if (!S.me) {
     main.innerHTML = `<div class="panel mk-signin"><h2>Sign in to see marks</h2>
       <p class="muted">Marks are private. Teachers sign in with their code and passcode; the admin signs in with Google.</p>
-      <div class="btn-row"><button class="btn btn-primary" data-act="teacher-login" type="button">Teacher sign in</button><button class="btn" data-act="admin-login" type="button">Admin</button></div></div>`;
+      <div class="btn-row"><button class="btn btn-primary" data-act="teacher-login" type="button">Teacher sign in</button><button class="btn" data-act="admin-login" type="button">Admin sign in</button></div></div>`;
     return;
   }
   main.innerHTML = '<p class="muted">Loading marks...</p>';
@@ -318,7 +331,7 @@ async function render() {
     else if (S.tab === 'setup' && isAdmin()) await renderSetup(token);
   } catch (e) {
     console.error(e);
-    if (token === renderToken) main.innerHTML = `<div class="panel"><p class="text-bad">${esc(e.message || e)}</p><p class="muted small">If this mentions a missing function or table, run marks-schema.sql once in Supabase &gt; SQL Editor.</p></div>`;
+    if (token === renderToken) main.innerHTML = `<div class="panel"><p class="text-bad">${esc(e.message || e)}</p><p class="muted small">If this mentions a missing function or table, the marks part of the database is not set up yet (schema.sql).</p></div>`;
   }
 }
 
@@ -346,9 +359,9 @@ async function renderMine(token) {
   }).join('');
   $('#main').innerHTML = `<div class="panel"><div class="panel-head"><h2>My classes</h2>
     ${isAdmin() ? `<select class="cell-input" id="mine-teacher" aria-label="Teacher">${opts(teachers, V.mine.teacher, 'All teachers')}</select>` : ''}</div>
-    <p class="mk-note">Open a row to key in marks. Classes and groups come from the subjects assigned in the Edu Studio.</p>
+    <p class="mk-note">Open a row to key in marks. Classes and groups come from the subjects assigned in Edu Studio.</p>
     <div class="mk-wrap"><table class="data"><thead><tr><th>Subject</th><th>Grade</th><th>Class / group</th>${isAdmin() ? '<th>Teacher</th>' : ''}<th class="num">Students</th><th class="num">Assessments</th><th class="num">Marks in</th><th class="num">Average</th><th></th></tr></thead>
-    <tbody>${rows || `<tr><td colspan="9" class="empty">No subjects assigned yet. Add them in the Edu Studio &gt; My subjects.</td></tr>`}</tbody></table></div></div>`;
+    <tbody>${rows || `<tr><td colspan="9" class="empty">No subjects assigned yet. Add them in Edu Studio &gt; My subjects.</td></tr>`}</tbody></table></div></div>`;
 }
 
 /* ---------- mark entry grid ---------- */
@@ -397,7 +410,7 @@ function renderGrid(token) {
 function refreshCalc() {
   const c = gridCtx();
   if (!c) return;
-  const { u, stus, list } = c;
+  const { stus, list } = c;
   const finals = [];
   stus.forEach((st) => {
     const tr = $(`tr[data-s="${CSS.escape(st.id)}"]`);
@@ -494,7 +507,7 @@ function assessmentDialog(existing) {
       <p class="mk-note">Applies to every ${esc(subjName(a.subject_id))} class in Grade ${a.grade}.${existing ? ` Made by ${esc(a.created_by)}. ${used} mark(s) saved.` : ''}${canChange ? '' : ' Only the person who made it, or the admin, can change it.'}</p>`,
     footer: [
       ...(existing && canChange ? [{ label: 'Delete', kind: 'danger', onClick: async () => {
-        if (!confirm(`Delete "${a.name}" and its ${used} saved mark(s)?`)) return false;
+        if (!(await confirmBox(`Delete "${a.name}" and its ${used} saved mark(s)?`, 'Delete'))) return false;
         await rpc('marks_delete_assessment', { p_id: a.id });
         S.assess = S.assess.filter((x) => x.id !== a.id); S.marks.delete(a.id);
         for (const k of [...V.mine.dirty.keys()]) if (k.startsWith(a.id + '|')) V.mine.dirty.delete(k);
@@ -584,7 +597,7 @@ function analysisData() {
     groups.forEach((g) => g.rows.forEach((r) => { if (!seen.has(r.id)) seen.set(r.id, r); }));
     students = [...seen.values()];
     const an = assess ? (list.find((a) => a.id === assess) || {}).name : '';
-    title = `${subjName(subject)}, Grade ${grade}${an ? ' - ' + an : ''}`;
+    title = `${subjName(subject) || 'No subject yet'}, Grade ${grade}${an ? ' - ' + an : ''}`;
     note = assess ? 'Percentage of the raw mark for the chosen assessment.' : 'Final % is the weighted result of all assessments (weights in Setup).';
     groups.forEach((g) => { g.trend = list.map((a) => mean(g.rows.map((r) => r.by[a.id]).filter((v) => v !== null && v !== undefined)) ); });
     void focus;
@@ -752,8 +765,8 @@ async function renderSlips(token) {
 }
 
 /* ---------- Setup (admin) ---------- */
-const typeRow = (t = { name: '', weight: 0 }) => `<tr><td><input class="cell-input st-name" value="${esc(t.name)}" placeholder="Type"></td><td><input class="cell-input st-w" type="number" min="0" step="any" value="${t.weight}" style="width:80px"> %</td><td><button class="btn btn-sm btn-danger-ghost" type="button" data-act="rm-row">&times;</button></td></tr>`;
-const bandRow = (b = { grade: '', min: 0 }) => `<tr><td><input class="cell-input sb-g" value="${esc(b.grade)}" placeholder="Grade" style="width:80px"></td><td><input class="cell-input sb-m" type="number" step="any" value="${b.min}" style="width:80px"> % and above</td><td><button class="btn btn-sm btn-danger-ghost" type="button" data-act="rm-row">&times;</button></td></tr>`;
+const typeRow = (t = { name: '', weight: 0 }) => `<tr><td><input class="cell-input st-name" value="${esc(t.name)}" placeholder="Type"></td><td><input class="cell-input st-w" type="number" min="0" step="any" value="${t.weight}"> %</td><td><button class="btn btn-sm btn-danger-ghost" type="button" data-act="rm-row">&times;</button></td></tr>`;
+const bandRow = (b = { grade: '', min: 0 }) => `<tr><td><input class="cell-input sb-g" value="${esc(b.grade)}" placeholder="Grade" ></td><td><input class="cell-input sb-m" type="number" step="any" value="${b.min}" > % and above</td><td><button class="btn btn-sm btn-danger-ghost" type="button" data-act="rm-row">&times;</button></td></tr>`;
 async function renderSetup(token) {
   if (token !== renderToken) return;
   const c = S.cfg;
@@ -762,10 +775,10 @@ async function renderSetup(token) {
   $('#main').innerHTML = `<div class="panel"><div class="panel-head"><h2>Setup</h2><span class="panel-sub">Admin only</span></div>
     <h3>Assessment types and weights</h3>
     <p class="mk-note">A subject's final % blends the average of each type by these weights. Types with no marks yet are skipped and the rest are re-balanced. Aim for a total of 100.</p>
-    <table class="data" style="max-width:420px"><tbody id="st-types">${c.Types.map(typeRow).join('')}</tbody></table>
+    <table class="data st-table"><tbody id="st-types">${c.Types.map(typeRow).join('')}</tbody></table>
     <div class="btn-row"><button class="btn btn-sm" type="button" data-act="add-type">+ Type</button><span id="st-total" class="muted small"></span></div>
     <h3>Grades</h3>
-    <table class="data" style="max-width:420px"><tbody id="st-bands">${c.Bands.map(bandRow).join('')}</tbody></table>
+    <table class="data st-table"><tbody id="st-bands">${c.Bands.map(bandRow).join('')}</tbody></table>
     <div class="btn-row"><button class="btn btn-sm" type="button" data-act="add-band">+ Grade</button></div>
     <div class="form-grid" style="max-width:520px"><div><label class="lbl" for="st-pass">Pass mark %</label><input id="st-pass" class="cell-input" type="number" step="any" value="${c.PassMark}"></div>
     <div class="full"><label class="lbl" for="st-terms">Terms (one per line)</label><textarea id="st-terms" class="cell-input" rows="4">${esc(c.Terms.join('\n'))}</textarea></div></div>
@@ -813,7 +826,7 @@ const ACTIONS = {
   'admin-login': () => adminLogin(),
   'ms-login': () => microsoftLogin(),
   open: (b) => { V.mine.open = b.dataset.id; V.mine.term = ''; V.mine.dirty.clear(); render(); },
-  back: () => { if (V.mine.dirty.size && !confirm('You have unsaved marks. Leave without saving?')) return; V.mine.open = null; V.mine.dirty.clear(); render(); },
+  back: async () => { if (V.mine.dirty.size && !(await confirmBox('You have unsaved marks. Leave without saving?', 'Leave'))) return; V.mine.open = null; V.mine.dirty.clear(); render(); },
   'add-assess': () => assessmentDialog(null),
   'edit-assess': (b) => assessmentDialog(S.assess.find((a) => a.id === b.dataset.id)),
   save: () => saveGrid(),
@@ -829,7 +842,7 @@ const ACTIONS = {
   'save-setup': () => saveSetup(),
   'del-assess': async (b) => {
     const a = S.assess.find((x) => x.id === b.dataset.id);
-    if (!a || !confirm(`Delete "${a.name}" (${subjName(a.subject_id)} Grade ${a.grade}) and all its marks?`)) return;
+    if (!a || !(await confirmBox(`Delete "${a.name}" (${subjName(a.subject_id)} Grade ${a.grade}) and all its marks?`, 'Delete'))) return;
     try { await rpc('marks_delete_assessment', { p_id: a.id }); S.assess = S.assess.filter((x) => x.id !== a.id); S.marks.delete(a.id); render(); } catch (e) { toast(e.message, 'error'); }
   }
 };
@@ -907,7 +920,7 @@ function bind() {
     syncMode();
   }
   $('#btn-refresh').addEventListener('click', async () => {
-    if (V.mine.dirty.size && !confirm('Unsaved marks will be lost. Refresh anyway?')) return;
+    if (V.mine.dirty.size && !(await confirmBox('Unsaved marks will be lost. Refresh anyway?', 'Refresh'))) return;
     V.mine.dirty.clear();
     try { await loadRef(); await loadStudents(); S.loaded.clear(); S.marks.clear(); toast('Refreshed', 'success'); } catch (e) { toast(e.message, 'error'); }
     render();

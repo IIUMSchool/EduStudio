@@ -37,11 +37,11 @@ const NOTIF_TABS = [['', 'Nothing (just a message)'], ['attendance', 'Attendance
 
 export function installV8(api) {
   const {
-    S, UI, VIEWS, $, $$, esc, options, openModal, toast, fullName, natCompare, uniq, isAdmin, store, download, toCsv, printHtml, sheetBrandHead,
+    S, UI, VIEWS, $, esc, options, openModal, toast, fullName, natCompare, isAdmin, store, download, toCsv, printHtml, sheetBrandHead,
     saveDoc, confirmDialog, showTab, tabAllowed, teachingStaff, departments, departmentOf, roleLevel, logActivity,
     gradeList, docId, setSidebar, sidebarOpen, openThemePicker, openTeacherLogin
   } = api;
-  const { lockedNow, lockNoteHtml } = api;
+  const { lockedNow } = api;
 
   const cred = () => (isAdmin() ? ['', ''] : UI.teacher ? [UI.teacher.code, UI.teacher.pass] : null);
   const signedTeacher = () => !isAdmin() && !!UI.teacher;
@@ -389,7 +389,6 @@ export function installV8(api) {
           if (k) { kind = k.dataset.kind; draw(); return; }
           const b = e.target.closest('[data-cl]');
           if (!b) return;
-          const c = colOf(kind);
           if (b.dataset.cl === 'add') {
             const inp = $('#cl-new', m.el);
             const name = inp.value.trim().replace(/\s+/g, ' ');
@@ -614,7 +613,7 @@ export function installV8(api) {
     if (keepFocus && MS.sec === 'send') return; /* never wipe the message being typed */
     root.innerHTML = `<div class="panel"><div class="gal-head"><h2>Messages</h2></div>
       <div class="seg ms-seg" role="tablist">${SECTIONS.map(([k, l]) => `<button type="button" class="btn btn-sm ${MS.sec === k ? 'btn-primary' : ''}" data-sec="${k}" role="tab" aria-selected="${MS.sec === k}">${esc(l)}${k === 'feedback' && newFb ? ` <span class="ms-n">${newFb}</span>` : ''}</button>`).join('')}</div>
-      <div id="ms-body">${MS.sec === 'banner' ? bannerHtml() : MS.sec === 'send' ? sendHtml() : MS.sec === 'sent' ? sentHtml() : feedbackHtml()}</div></div>`;
+      <div id="msg-body">${MS.sec === 'banner' ? bannerHtml() : MS.sec === 'send' ? sendHtml() : MS.sec === 'sent' ? sentHtml() : feedbackHtml()}</div></div>`;
     if (MS.sec === 'send') sendPreview();
   }
 

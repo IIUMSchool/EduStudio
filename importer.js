@@ -10,7 +10,7 @@
 
 import {
   DEFAULT_SUBJECTS, STREAM, loose, docId, uniq, normalizeClassId, gradeOfClass, sectionOfClass,
-  normalizeGroupCode, parseDateLoose, enrolmentFromString, natCompare
+  normalizeGroupCode, parseDateLoose, enrolmentFromString
 } from './rules-engine.js';
 
 /* ---------- Header aliases ---------- */
@@ -305,7 +305,6 @@ export function buildImportPlan(parsed, existing, options = {}) {
   const upsertStudent = (r, enrol) => {
     const sid = str(r.StudentID);
     if (!sid) return;
-    const prev = studentMap.get(sid);
     const patch = studentPatches.get(sid) || {};
     patch.StudentID = sid;
     if (str(r.Name)) patch.Name = str(r.Name);
@@ -434,6 +433,3 @@ function parseGroupsString(v) {
   });
   return out;
 }
-
-/** Sort helper reused by the sample-data generator. */
-export const sortById = (arr, key) => arr.sort((a, b) => natCompare(a[key], b[key]));

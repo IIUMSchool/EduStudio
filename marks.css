@@ -1,4 +1,4 @@
-/* IISM Marks - extra styles (the rest comes from style.css) */
+/* Edu Studio Marks - extra styles (the rest comes from style.css) */
 .mk-wrap { overflow: auto; max-height: 72vh; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
 .mk-wrap table.data th { z-index: 2; }
 table.mk td, table.mk th { padding: 4px 6px; }
@@ -25,8 +25,11 @@ table.mk tfoot td:first-child, table.mk tfoot td:nth-child(2) { text-align: left
 .mk-chart svg { width: 100%; height: auto; display: block; }
 .mk-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .78rem; margin-top: 4px; }
 .mk-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
-.mk-bands { display: grid; grid-template-columns: 90px 110px auto; gap: 6px 10px; align-items: center; max-width: 420px; }
-.mk-prev { display: grid; gap: 14px; }
+.mk-prev { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; overflow-x: auto; }
+.st-table { max-width: 420px; }
+.st-table td { white-space: nowrap; }
+.st-table .st-name { width: 100%; min-width: 0; }
+.st-table .st-w, .st-table .sb-g, .st-table .sb-m { width: 80px; min-width: 0; display: inline-block; }
 .mk-prev .mk-slip { border: 1px solid var(--line); box-shadow: var(--shadow); padding: 10mm; max-width: 210mm; margin: 0 auto; background: #fff; }
 .mk-note { font-size: .82rem; color: var(--ink-2); margin: 4px 0 8px; }
 .mk-signin { max-width: 520px; margin: 40px auto; text-align: center; }
@@ -106,3 +109,9 @@ a.btn { text-decoration: none; }
   box-shadow: var(--shadow);
 }
 
+@media (max-width: 720px) {
+  /* one compact header: the title and the light / dark button first, then the buttons */
+  .topbar { position: relative; }
+  .topbar .mode-btn { position: absolute; top: calc(6px + env(safe-area-inset-top)); right: 8px; }
+  .st-table .st-w, .st-table .sb-g, .st-table .sb-m { width: 62px; }
+}

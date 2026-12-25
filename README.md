@@ -1,4 +1,4 @@
-# IISM Academic Manager (Supabase)
+# Edu Studio (Supabase)
 
 Vanilla HTML, CSS and JavaScript app for GitHub Pages. Data lives in Supabase (Postgres) with Google sign-in for the admin and a passcode for teachers.
 
@@ -7,12 +7,13 @@ Vanilla HTML, CSS and JavaScript app for GitHub Pages. Data lives in Supabase (P
 | File | Purpose |
 | --- | --- |
 | `supabase-config.js` | Your Project URL, publishable key and admin Gmail (edit this) |
-| `schema.sql` | Tables, access rules and teacher functions (run once in Supabase) |
+| `schema.sql` | The complete database for a new, empty project, marks included. It stops by itself on a project that has data |
+| `update-vNN.sql` | Database changes for the project already in use, run once each, in order |
 | `data-layer.js` | Reads, writes, caching and sign-in |
-| `app.js`, `features.js` | Interface, timetable, attendance, calendar, activity log |
-| `rules-engine.js`, `importer.js`, `sample-data.js` | Curriculum rules, CSV/Excel import, sample data |
+| `app.js`, `features.js`, `v7.js`, `v8.js` | Interface, timetable, calendar, activity log; attendance, relief and access; COCU, messages and tour |
+| `student.html`, `student.js` | Student page |
+| `rules-engine.js`, `importer.js` | Curriculum rules, CSV/Excel import |
 | `marks.html`, `marks.js`, `marks-engine.js`, `marks-charts.js`, `marks.css` | Marks side app (opens at `marks.html`, same database and sign-in) |
-| `marks-schema.sql` | Marks tables and functions (run once in Supabase, after `schema.sql`) |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable app and offline cache |
 | `.github/workflows/keep-alive.yml` | Stops the Free project pausing |
 
@@ -37,13 +38,12 @@ Follow `SETUP-GUIDE.md`. In short: create a project, run `schema.sql`, enable Go
 
 ## Updating an existing project
 
-Run `update-teacher-enrol.sql` once in Supabase > SQL Editor. It lets teachers switch a student between choices of the same track (for example Iqra' to Quran). Then replace the app files.
+Upload the new app files first, then run any new `update-vNN.sql` once in Supabase > SQL Editor.
 
 ## Marks (side app)
 
-1. Run `marks-schema.sql` once in Supabase > SQL Editor.
-2. Upload the whole folder. Open `marks.html` (or tap Marks in the top bar).
-3. Teachers sign in with the same code and passcode. They key in raw marks for their own class or group only. Every signed-in teacher can use Analysis and Slips.
-4. Admin sets assessment types, weights, grade ranges, pass mark and terms in Marks > Setup.
+1. Open `marks.html` (or tap Marks in the top bar).
+2. Teachers sign in with the same code and passcode. They key in raw marks for their own class or group only. Every signed-in teacher can use Analysis and Slips.
+3. Admin sets assessment types, weights, grade ranges, pass mark and terms in Marks > Setup.
 
 Marks are private: the public cannot read them.
