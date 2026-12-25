@@ -923,10 +923,15 @@ const NAV_GROUPS = [
 /** The Marks side app link: the admin switches it on or off in Settings (separately for the admin's own menu and for teachers and visitors). */
 const marksShown = () => (isAdmin() ? !hiddenForAdmin().has('marks') : !hiddenTabs().has('marks'));
 
+/** The student page (student.html): the admin opens or closes it in Settings. */
+const studentPageOn = () => !hiddenTabs().has('studentpage');
+
 function renderTabs() {
   const nav = $('#tabs');
   const lm = $('#link-marks');
   if (lm) lm.hidden = !marksShown();
+  const ls = $('#link-student');
+  if (ls) ls.hidden = seesStudents() || !studentPageOn();
   const list = orderedTabs().filter((t) => tabShown(t.id));
   const sig = list.map((t) => t.id + ':' + tabLabel(t)).join('|');
   if (nav.dataset.sig === sig) return;
@@ -5647,7 +5652,7 @@ function homeRefresh() {
   body.innerHTML = `
     <div class="home-hero"><h2>${who ? `Welcome, ${esc(who)}` : 'Edu Studio'}</h2>
 </div>
-    <div class="tile-grid">${pub.map(tile).join('')}${!isAdmin() && !UI.teacher ? `<button type="button" class="tile tile-login" data-act="login">${iconSvg('login')}<span class="tile-title">Teacher sign in</span></button>` : ''}</div>
+    <div class="tile-grid">${pub.map(tile).join('')}${!isAdmin() && !UI.teacher ? `<button type="button" class="tile tile-login" data-act="login">${iconSvg('login')}<span class="tile-title">Teacher sign in</span></button>${studentPageOn() ? `<a class="tile tile-login" href="student.html">${iconSvg('login')}<span class="tile-title">Student sign in</span></a>` : ''}` : ''}</div>
     ${adm.length ? `<h3 class="home-h">Administration</h3><div class="tile-grid tile-grid-sm">${adm.map(tile).join('')}</div>` : ''}`;
 }
 /* =====================================================================
@@ -5823,6 +5828,10 @@ function settingsRefresh() {
       <div class="set-row"><span class="tab-name"><b>Marks</b></span><span class="tab-opts">
         <label class="check" title="Show the Marks link in your own menu"><input type="checkbox" data-tabvis="marks" data-who="me" ${mineHidden.has('marks') ? '' : 'checked'}> Me</label>
         <label class="check" title="Let teachers and visitors open Marks"><input type="checkbox" data-tabvis="marks" data-who="all" ${hidden.has('marks') ? '' : 'checked'}> Teachers</label></span></div></div>
+    <div class="panel"><h2>Student page</h2>
+      <p class="muted small">Students open it with their student ID and see only their own timetable, subjects and exams. Marks and attendance are never shown there. Exams follow the Teachers tick of the Exams tab below.</p>
+      <div class="set-row"><span class="tab-name"><b>Student page</b></span><span class="tab-opts">
+        <label class="check" title="Let students open their page"><input type="checkbox" data-tabvis="studentpage" data-who="all" ${hidden.has('studentpage') ? '' : 'checked'}> Open</label></span></div></div>
     <div class="panel"><h2>Tabs</h2>
       <p class="muted small">Drag a row to change the order. Me: show on your tab bar. Teachers: show to teachers and visitors. Click a name to open the tab even when it is hidden.</p>
       <div class="set-list" id="tab-list">${rows}</div>

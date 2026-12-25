@@ -49,6 +49,8 @@ const SPEC = {
 const LIVE = ['students', 'teaching_assignments', 'timetable', 'exam_timetable', 'settings', 'relief'];
 /** Tables that only signed-in staff can read (the database enforces it too: see update-v12.sql). */
 const PRIVATE = new Set(['students']);
+/** Tables that visitors read without the student IDs in them (the function exam_list in update-v14.sql leaves them out). */
+const LIMITED = new Set(['exam_timetable']);
 const PAGE = 1000;
 const IGNORE = new Set(['TeacherPass', 'LoginCode', 'EnrolBy', 'id']);
 const ONE = (v) => JSON.parse(JSON.stringify(v));
@@ -193,10 +195,25 @@ export function makeSupabaseStore() {
     return out;
   }
 
+  async function fetchExams() {
+    if (admin) return fetchAll('exam_timetable', SPEC.exam_timetable.pk);
+    const out = [];
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await supabase.rpc('exam_list', { p_code: teacher ? teacher.code : '', p_pass: teacher ? teacher.pass : '' }).order('exam_id').range(from, from + PAGE - 1);
+      if (error) {
+        if (error.code === 'PGRST202') return fetchAll('exam_timetable', SPEC.exam_timetable.pk);   // update-v14.sql has not been run yet
+        throw wrapErr(error);
+      }
+      out.push(...data);
+      if (data.length < PAGE) break;
+    }
+    return out;
+  }
+
   /** Called after somebody signs in or out. */
   function readerChanged(before) {
     if (reader() === before) return;
-    PRIVATE.forEach((t) => {
+    [...PRIVATE, ...LIMITED].forEach((t) => {
       if (!listeners[t].size) return;
       cache[t] = new Map();
       st[t].loaded = false;
@@ -216,7 +233,7 @@ export function makeSupabaseStore() {
 
   function load(t, force) {
     const s = st[t];
-    const key = PRIVATE.has(t) ? reader() : 'all';
+    const key = PRIVATE.has(t) ? reader() : LIMITED.has(t) ? reader() || 'visitor' : 'all';
     if (!key) {   // a visitor: nothing to read, and nothing is left on this device
       s.key = key; s.loading = null; s.loaded = true; s.at = Date.now();
       cache[t] = new Map();
@@ -237,7 +254,7 @@ export function makeSupabaseStore() {
         }
       }
       try {
-        const rows = t === 'students' ? await fetchStudents() : await fetchAll(t, SPEC[t].pk);
+        const rows = t === 'students' ? await fetchStudents() : t === 'exam_timetable' ? await fetchExams() : await fetchAll(t, SPEC[t].pk);
         if (s.key !== key) return;   // somebody signed in or out meanwhile
         const list = rows.map((r) => fromRow(t, r));
         idbPut(t, { docs: list, at: Date.now() });
@@ -263,7 +280,7 @@ export function makeSupabaseStore() {
   function startLive(resync) {
     if (channel || !supabase) return;
     channel = supabase.channel(`iism-live-${++channelNo}`);
-    LIVE.filter((t) => admin || !PRIVATE.has(t)).forEach((t) => {
+    LIVE.filter((t) => admin || !(PRIVATE.has(t) || LIMITED.has(t))).forEach((t) => {
       channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, (p) => {
         const sp = SPEC[t];
         if (p.eventType === 'DELETE') { cache[t].delete(p.old && p.old[sp.pk]); }
@@ -356,7 +373,7 @@ export function makeSupabaseStore() {
 
     subscribe(t, cb, onErr) {
       listeners[t].add(cb);
-      if (onErr && PRIVATE.has(t)) failed.add(onErr);
+      if (onErr && (PRIVATE.has(t) || LIMITED.has(t))) failed.add(onErr);
       if (st[t].loaded) queueMicrotask(() => { if (listeners[t].has(cb)) cb(docs(t), st[t].at === 0); });
       load(t, false).catch((e) => { if (onErr) onErr(e); });
       if (LIVE.includes(t)) { liveWanted = true; startLive(); }
@@ -374,7 +391,7 @@ export function makeSupabaseStore() {
       const before = reader(), was = admin;
       admin = !!flag;
       readerChanged(before);
-      if (was !== admin && channel) { stopLive(); startLive(); }   // only the admin gets student changes live
+      if (was !== admin && channel) { stopLive(); startLive(); }   // only the admin gets student and exam changes live
       Object.keys(SPEC).forEach((t) => {
         const sp = SPEC[t];
         if (!sp.priv || !st[t].loaded || PRIVATE.has(t)) return;
@@ -384,7 +401,7 @@ export function makeSupabaseStore() {
     },
 
     async refresh() {
-      const jobs = Object.keys(SPEC).filter((t) => (st[t].loaded || PRIVATE.has(t)) && t !== 'activity_log').map((t) => load(t, true));
+      const jobs = Object.keys(SPEC).filter((t) => (st[t].loaded || PRIVATE.has(t) || LIMITED.has(t)) && t !== 'activity_log').map((t) => load(t, true));
       await Promise.all(jobs);
     },
     /** Reload tables that do not update live, when they are older than maxAgeMs. */

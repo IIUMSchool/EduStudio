@@ -1074,7 +1074,7 @@ export const TT_DAYS = [
   { id: 'Th', name: 'Thursday' }, { id: 'Fr', name: 'Friday' }
 ];
 
-/** Monday to Thursday period times. */
+/** Monday to Thursday period times. (student.js keeps a copy of both lists: change them together.) */
 const TT_BASE = [
   ['08:30', '08:45'], ['08:45', '09:45'], ['09:45', '10:45'], ['10:45', '11:15'], ['11:15', '12:15'],
   ['12:15', '13:15'], ['13:15', '14:15'], ['14:15', '15:15'], ['15:15', '16:15'], ['16:15', '16:30']
