@@ -288,6 +288,7 @@ function makeMemoryStore() {
     async attRange(from, to, session) { return [...att.values()].filter((r) => r.s === session && r.d >= from && r.d <= to).map((r) => ({ d: r.d, p: r.p, i: r.i, st: r.st, by: r.by })); },
     async reliefSave(items, by) { items.forEach((it) => mem[COL.relief].set(it.id, cleanDoc({ ...it.doc, By: by || 'Admin' }))); notify(COL.relief); },
     async reliefDelete(ids) { ids.forEach((id) => mem[COL.relief].delete(id)); notify(COL.relief); },
+    async marksAllow(ids, ok) { ids.forEach((id) => { const d = mem[COL.assignments].get(id); if (d) d._marksOk = ok; }); notify(COL.assignments); },
     async cocuSave(rows) {
       rows.forEach((r) => {
         const cur = mem[COL.students].get(r.id);
@@ -760,7 +761,7 @@ function startSync() {
       scheduleRender();
       setConnection(fromCache ? 'cache' : 'live');
     }, (err) => {
-      if (key === 'relief') { console.warn('Relief table not found yet: run update-v7.sql in Supabase.', err); return; }
+      if (key === 'relief') { console.warn('Relief records could not be read.', err); return; }
       console.error('Database read failed for', key, err);
       UI.lastError = err;
       setConnection('error', err);
@@ -1243,7 +1244,7 @@ async function clearAllData() {
 
 function downloadBackup() {
   const out = {};
-  Object.keys(COL).filter((k) => k !== 'activity').forEach((k) => { out[COL[k]] = S[k].map((d) => { const x = { ...d }; if (k !== 'assignments') delete x._id; else { x.id = d._id; delete x._id; } return x; }); });
+  Object.keys(COL).filter((k) => k !== 'activity').forEach((k) => { out[COL[k]] = S[k].map((d) => { const x = { ...d }; if (k !== 'assignments') delete x._id; else { x.id = d._id; delete x._id; delete x._marksOk; } return x; }); });
   download(`iism-backup-${today()}.json`, JSON.stringify(out, null, 2), 'application/json');
 }
 
@@ -1264,7 +1265,7 @@ async function downloadAll() {
     const list = S[k] || [];
     if (!list.length) return;
     const keys = [];
-    list.forEach((d) => Object.keys(d).forEach((f) => { if (f !== '_id' && !/pass/i.test(f) && !keys.includes(f)) keys.push(f); }));
+    list.forEach((d) => Object.keys(d).forEach((f) => { if (!f.startsWith('_') && !/pass/i.test(f) && !keys.includes(f)) keys.push(f); }));
     const rows = list.map((d) => keys.map((f) => { const v = cell(d[f]); return typeof v === 'string' && v.length > 32000 ? v.slice(0, 32000) : v; }));
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([keys, ...rows]), NAMES[k]);
     sheets++;
@@ -1562,6 +1563,9 @@ function computeAlerts() {
   let badAssign = 0;
   for (const a of S.assignments) if (assignmentProblems(a).length) badAssign++;
   if (badAssign) alerts.push({ kind: 'warn', title: `${badAssign} teaching assignment(s) reference an unknown class, subject or non-teaching staff member`, go: ['subjects'], label: 'Fix' });
+
+  const waiting = isAdmin() ? S.assignments.filter((a) => a._marksOk === false).length : 0;
+  if (waiting) alerts.push({ kind: 'warn', title: `${waiting} subject(s) added by teachers wait for your OK before marks can be entered`, go: ['access'], label: 'Check' });
 
   const confErr = conflicts().all.filter((x) => x.severity === 'error');
   if (confErr.length) alerts.push({ kind: 'bad', title: `${confErr.length} exam scheduling conflict(s)`, detail: 'Capacity overruns, double-booked invigilators or students sitting two papers at once.', go: ['exams'], label: 'Open exams' });
@@ -5834,7 +5838,7 @@ function msRefresh() {
     const n = assignmentStudentCount(a);
     const grade = a.Grade || gradeOfClass(normalizeClassId(a.Class, classIds)) || '';
     const venue = a.Venue ? venueLabelOf(a.Venue) : '';
-    return `<button type="button" class="tile tile-sub" data-act="open" data-id="${esc(a.id)}"><span class="tile-title">${esc(subjectName(a.SubjectID))}</span><span class="tile-n">${esc(msLabel(a))}${grade ? ` &middot; Grade ${esc(grade)}` : ''}</span><span class="tile-n">${n} student${n === 1 ? '' : 's'}${venue ? ` &middot; ${esc(venue)}` : ''}</span></button>`;
+    return `<button type="button" class="tile tile-sub" data-act="open" data-id="${esc(a.id)}"><span class="tile-title">${esc(subjectName(a.SubjectID))}</span><span class="tile-n">${esc(msLabel(a))}${grade ? ` &middot; Grade ${esc(grade)}` : ''}</span><span class="tile-n">${n} student${n === 1 ? '' : 's'}${venue ? ` &middot; ${esc(venue)}` : ''}</span>${a._marksOk === false ? '<span class="tile-n">Marks: waiting for the admin</span>' : ''}</button>`;
   }).join('');
   body.innerHTML = `${lockNote}${picker}
     <div class="gal-head"><h2>${esc(fullName(code))} <small class="muted">${esc(code)}</small></h2><span class="spacer"></span>
@@ -5980,7 +5984,7 @@ async function msAdd(code, st, modal) {
       if (ops.length) await enrolStudents(code, ops, `${sub.Name} ${where}: ${ops.length} student(s) enrolled automatically`);
       extraMsg = ` ${ops.length} student(s) enrolled${skipped ? `, ${skipped} Intensive English skipped` : ''}.`;
     }
-    toast(`${sub.Name} added: ${where}.${extraMsg}`, 'success', 5000);
+    toast(`${sub.Name} added: ${where}.${extraMsg}${isAdmin() ? '' : ' You can enter marks after the admin allows it.'}`, 'success', 5000);
     msRefresh();
     if (!whole && (st.mode === 'group' || track)) {
       const made = S.assignments.find((x) => x.id === docId(assignmentDocId(items[0])));

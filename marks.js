@@ -127,7 +127,7 @@ async function loadRef() {
     fetchAll('staff', 'teacher_code,name,role', 'teacher_code'),
     fetchAll('classes', 'class_id,grade,stream', 'class_id'),
     fetchAll('subjects', 'subject_id,name,whole_grade', 'subject_id'),
-    fetchAll('teaching_assignments', 'id,teacher_code,subject_id,grade,class,group_code', 'id', (q) => q.eq('removed', false)),
+    fetchAll('teaching_assignments', '*', 'id', (q) => q.eq('removed', false)),
     fetchAll('assessments', '*', 'created_at'),
     fetchAll('settings', 'id,data', 'id')
   ]);
@@ -144,7 +144,7 @@ function useRef({ staff, classes, subjects, assigns, assess, cfg }) {
   S.staff = staff;
   S.classes = classes;
   S.subjects = new Map(subjects.map((s) => [s.subject_id, { id: s.subject_id, name: s.name, whole: !!s.whole_grade }]));
-  S.assigns = assigns.filter((a) => a.grade !== null).map((a) => ({ id: a.id, teacher: a.teacher_code, subject: a.subject_id, grade: a.grade, cls: a.class || '', group: a.group_code || '' }));
+  S.assigns = assigns.filter((a) => a.grade !== null).map((a) => ({ id: a.id, teacher: a.teacher_code, subject: a.subject_id, grade: a.grade, cls: a.class || '', group: a.group_code || '', ok: a.marks_ok !== false }));
   S.assess = assess.map((a) => ({ ...a, max_mark: Number(a.max_mark) }));
   S.cfg = normaliseConfig(cfg);
 }
@@ -233,7 +233,7 @@ function myUnits() {
   else if (V.mine.teacher) list = list.filter((a) => a.teacher === V.mine.teacher);
   return list.slice().sort((a, b) => a.grade - b.grade || subjName(a.subject).localeCompare(subjName(b.subject)) || unitLabel(a).localeCompare(unitLabel(b)));
 }
-const canEditUnit = (a) => !!S.me && !S.sem && (isAdmin() || a.teacher === S.me.code);
+const canEditUnit = (a) => !!S.me && !S.sem && (isAdmin() || (a.teacher === S.me.code && a.ok));
 
 /* ---------- sign in ---------- */
 function loadSavedTeacher() {
@@ -370,7 +370,7 @@ async function renderMine(token) {
     });
     const cells = stus.length * list.length;
     return `<tr class="clickable" data-act="open" data-id="${esc(u.id)}">
-      <td><b>${esc(subjName(u.subject))}</b></td><td>${u.grade}</td><td>${esc(unitLabel(u))}</td>${isAdmin() ? `<td>${esc(staffName(u.teacher))}</td>` : ''}
+      <td><b>${esc(subjName(u.subject))}</b></td><td>${u.grade}</td><td>${esc(unitLabel(u))}${u.ok || S.sem ? '' : ' <small class="muted">waiting for the admin</small>'}</td>${isAdmin() ? `<td>${esc(staffName(u.teacher))}</td>` : ''}
       <td class="num">${stus.length}</td><td class="num">${list.length}</td><td class="num">${cells ? Math.round((filled / cells) * 100) + '%' : ''}</td>
       <td class="num">${finals.length ? fmt(mean(finals)) + '%' : ''}</td><td><button class="btn btn-sm" type="button">Open</button></td></tr>`;
   }).join('');
@@ -416,7 +416,7 @@ function renderGrid(token) {
     <div class="toolbar">
       <select class="cell-input" id="grid-term" aria-label="Term">${opts(S.cfg.Terms, V.mine.term, 'All terms')}</select>
       ${edit ? '<button class="btn btn-primary" type="button" data-act="add-assess">+ Assessment</button>' : ''}
-      ${edit ? '<button class="btn btn-primary" type="button" data-act="save" id="btn-save" disabled>Save</button>' : `<span class="muted small">View only. ${S.sem ? 'This semester is closed.' : 'This class belongs to another teacher.'}</span>`}
+      ${edit ? '<button class="btn btn-primary" type="button" data-act="save" id="btn-save" disabled>Save</button>' : `<span class="muted small">View only. ${S.sem ? 'This semester is closed.' : u.teacher === S.me.code ? 'The admin has not allowed marks for this subject yet.' : 'This class belongs to another teacher.'}</span>`}
       <button class="btn" type="button" data-act="grid-csv">CSV</button><button class="btn" type="button" data-act="grid-print">Print / PDF</button>
       <span class="muted small" id="dirty-note"></span></div>
     <p class="mk-note">Type raw marks. Use AB for absent. You can paste a column from Excel. Final % uses the weights in Setup.</p>

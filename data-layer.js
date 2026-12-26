@@ -47,8 +47,10 @@ const SPEC = {
 
 /** Tables that update live. The others load once and refresh on the Refresh button. */
 const LIVE = ['students', 'teaching_assignments', 'timetable', 'exam_timetable', 'settings', 'relief'];
-/** Tables that only signed-in staff can read (the database enforces it too: see update-v12.sql). */
-const PRIVATE = new Set(['students']);
+/** Tables that only signed-in staff can read (the database enforces it too: see update-v12.sql and update-v18.sql). */
+const PRIVATE = new Set(['students', 'relief']);
+/** Private tables that signed-in teachers and staff also get live (their Microsoft sign-in may read them directly). */
+const STAFF_LIVE = new Set(['relief']);
 /** Tables that visitors read without the student IDs in them (the function exam_list in update-v14.sql leaves them out). */
 const LIMITED = new Set(['exam_timetable']);
 const PAGE = 1000;
@@ -88,6 +90,7 @@ export function fromRow(table, row) {
   sp.f.forEach(([F, c, t]) => { d[F] = rd(row[c], t); });
   if (sp.idf) d[sp.idf] = row[sp.pk];
   d._id = row[sp.pk];
+  if (table === 'teaching_assignments') d._marksOk = row.marks_ok !== false;   // set only by the database (update-v18.sql), so never sent back
   return d;
 }
 
@@ -285,7 +288,7 @@ export function makeSupabaseStore() {
   function startLive(resync) {
     if (channel || !supabase) return;
     channel = supabase.channel(`iism-live-${++channelNo}`);
-    LIVE.filter((t) => admin || !(PRIVATE.has(t) || LIMITED.has(t))).forEach((t) => {
+    LIVE.filter((t) => admin || (teacher && STAFF_LIVE.has(t)) || !(PRIVATE.has(t) || LIMITED.has(t))).forEach((t) => {
       channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, (p) => {
         const sp = SPEC[t];
         if (p.eventType === 'DELETE') { cache[t].delete(p.old && p.old[sp.pk]); }
@@ -315,6 +318,7 @@ export function makeSupabaseStore() {
     if (op.type === 'set' && cur && sp.priv) sp.priv.f.forEach(([F]) => { if (!(F in d) && F in cur) d[F] = cur[F]; });
     if (sp.idf) d[sp.idf] = op.id;
     d._id = op.id;
+    if (cur && '_marksOk' in cur) d._marksOk = cur._marksOk;
     cache[t].set(op.id, d);
   }
 
@@ -390,6 +394,7 @@ export function makeSupabaseStore() {
       const before = reader();
       teacher = t && t.code && t.pass ? { code: t.code, pass: String(t.pass) } : null;
       readerChanged(before);
+      if (!admin && reader() !== before && channel) { stopLive(); startLive(); }   // relief comes live only while somebody is signed in
     },
 
     setAdmin(flag) {
@@ -519,6 +524,14 @@ export function makeSupabaseStore() {
     async semesterStart(p) { openOnly(); const r = await rpc('semester_start', { p }); await store.refresh(); return r; },
     async semesterUndo() { openOnly(); const r = await rpc('semester_undo', {}); await store.refresh(); return r; },
     async teacherReplace(p) { openOnly(); const r = await rpc('teacher_replace', { p }); await store.refresh(); return r; },
+
+    /* ----- who may enter marks (update-v18.sql; admin only) ----- */
+    async marksAllow(ids, ok) {
+      openOnly();
+      await rpc('marks_allow', { p_ids: ids, p_ok: ok });
+      ids.forEach((id) => { const d = cache.teaching_assignments.get(id); if (d) cache.teaching_assignments.set(id, { ...d, _marksOk: ok }); });
+      emit('teaching_assignments', false);
+    },
 
     /* ----- personal look (colour, light or dark, font): only its owner can read it ----- */
     prefsGet(by, pass) { return rpc('prefs_get', { p_code: by || '', p_pass: pass || '' }); },

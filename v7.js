@@ -926,6 +926,26 @@ export function installV7(api) {
     return `<h3>${esc(title)} <small class="muted">${codes.length}</small></h3>
       <div class="table-wrap tbl-scroll ac-matrix"><table class="data"><thead><tr><th class="sticky-col">${staff ? 'Staff' : 'Teacher'}</th>${head}</tr></thead><tbody>${rows || `<tr><td colspan="${AC_COLS.length + 1}" class="empty">${staff ? 'No office or support staff yet. Add them in the Staff tab.' : 'No teachers yet.'}</td></tr>`}</tbody></table></div>`;
   }
+  /** Marks entry: what a teacher adds alone waits here. Subjects given by the admin are allowed at once (the database checks it: update-v18.sql). */
+  const marksRows = () => S.assignments.slice().sort((x, y) => natCompare(x.TeacherCode, y.TeacherCode) || natCompare(subjectName(x.SubjectID), subjectName(y.SubjectID)) || natCompare(x.Grade, y.Grade) || natCompare(x.Class, y.Class));
+  async function marksAllow(ids, ok) {
+    if (!ids.length) return;
+    try { await store.marksAllow(ids, ok); toast(ok ? 'Marks allowed.' : 'Marks stopped. Marks already entered stay.', 'success', 2500); } catch (e) {
+      const m = String((e && e.message) || e);
+      toast(/schema cache|does not exist/i.test(m) ? 'The database is not ready for this yet. Run update-v18.sql once in Supabase.' : m, 'error', 7000);
+    }
+    accessRefresh(true);
+  }
+  function marksPanelHtml() {
+    const all = marksRows(), wait = all.filter((a) => a._marksOk === false), ok = all.filter((a) => a._marksOk !== false);
+    const table = (list, act, label, cls) => `<div class="table-wrap tbl-scroll"><table class="data"><thead><tr><th>Teacher</th><th>Subject</th><th class="num">Grade</th><th>Class</th><th></th></tr></thead><tbody>${list.map((a) =>
+      `<tr><td><b>${esc(a.TeacherCode)}</b></td><td>${esc(subjectName(a.SubjectID))}</td><td class="num">${esc(a.Grade || '')}</td><td>${esc(a.Class || (a.Group === 'ALL' ? 'Whole grade' : 'Subject block'))}</td><td><button type="button" class="btn btn-sm ${cls}" data-act="${act}" data-id="${esc(a.id)}">${label}</button></td></tr>`).join('')}</tbody></table></div>`;
+    return `<div class="panel" id="ac-marks"><div class="toolbar"><h2>Who can enter marks</h2><span class="spacer"></span>${wait.length > 1 ? '<button type="button" class="btn btn-sm" data-act="mk-all">Allow all</button>' : ''}
+        <button type="button" class="btn btn-sm" data-act="mk-show">${AC.showAllowed ? 'Hide allowed' : `Show allowed (${ok.length})`}</button></div>
+      <p class="muted small">A subject that a teacher adds waits here until you allow it. Subjects you add are allowed at once.</p>
+      ${wait.length ? table(wait, 'mk-yes', 'Allow', 'btn-primary') : '<p class="muted">Nothing is waiting.</p>'}
+      ${AC.showAllowed ? `<h3>Allowed</h3>${table(ok, 'mk-no', 'Stop', 'btn-danger-ghost')}` : ''}</div>`;
+  }
   function accessMatrixHtml(d) {
     const codes = teachingStaff().map((s) => s.TeacherCode).sort(natCompare);
     const teacherSet = new Set(codes);
@@ -963,6 +983,10 @@ export function installV7(api) {
         Object.entries(d.TabOn || {}).forEach(([k, v]) => { const l = uniq(v || []); if (l.length) on[k] = l; });
         try { await saveDoc('settings', 'access', { Departments: deps, Coordinators: clean, TabOff: off, TabOn: on }); AC.dirty = false; toast('Access saved.', 'success'); logActivity('access.save', `${deps.length} departments, ${Object.keys(clean).length} coordinators`); accessRefresh(); } catch (e) { /* reported */ }
       },
+      'mk-yes': (b) => marksAllow([b.dataset.id], true),
+      'mk-no': (b) => marksAllow([b.dataset.id], false),
+      'mk-all': () => marksAllow(marksRows().filter((a) => a._marksOk === false).map((a) => a.id), true),
+      'mk-show': () => { AC.showAllowed = !AC.showAllowed; accessRefresh(true); },
       'ms-list': () => api.openMicrosoftList(),
       discard: () => { AC.dirty = false; accessRefresh(); }
     });
@@ -1013,6 +1037,7 @@ export function installV7(api) {
       <div class="toolbar"><select class="cell-input grow" data-teasel="${esc(k)}" aria-label="Teacher to add">${options(teacherOptions(c.Teachers || []), '', { blank: 'Choose a teacher' })}</select><button type="button" class="btn btn-sm" data-act="tea-add" data-code="${esc(k)}">Add</button></div></div>`).join('');
     root.innerHTML = `
       <div class="toolbar"><button type="button" class="btn" data-act="ms-list">Microsoft accounts</button></div>
+      ${marksPanelHtml()}
       <div class="panel"><h2>Who can open what</h2>
         <p class="muted small">Tick the tabs each teacher can open after signing in. Relief and Sports &amp; COCU also let them edit, for themselves and the departments or teachers you add below. An unticked tab is taken off that teacher's menu. It hides the page for them. It does not lock the school lists, which stay open to visitors. To stop edits for everyone, use Lock changes in Settings.</p>
         ${accessMatrixHtml(d)}</div>

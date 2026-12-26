@@ -28,6 +28,7 @@ Follow `SETUP-GUIDE.md`. In short: create a project, run `schema.sql`, enable Go
 - Students: `student.html`, with their student ID. They see only their own timetable, subjects and exams, never marks or attendance (run `update-v14.sql` once). The admin opens or closes it in Settings.
 - Teachers and staff: Microsoft sign-in only (run `update-v16.sql` once; the Azure provider must be on in Supabase). The admin connects school emails in Access > Microsoft accounts, or a person whose email is on the list connects once with their code and TeacherID. They manage their own subjects, timetable, attendance and enrolments. TeacherIDs and birth dates are not publicly readable.
 - Semesters, leavers and replacements (run `update-v17.sql` once): admin tab School year. Starting a semester keeps a copy of the old one, which can be opened for reading. Students who leave or graduate and teachers who leave are hidden, never deleted. Replace a teacher moves the subjects, timetable, attendance and assessments to the new teacher.
+- Relief records are for signed-in staff only, and a teacher enters marks only for subjects the admin gave or allowed in Access > Who can enter marks (run `update-v18.sql` once).
 - Look: white by default. Customise is personal: the choices are saved with the person who made them (`look.js`) and only they can read them.
 - Excel: Import has a template to download, empty or with today's data, and shows every change before saving (`importer.js`).
 - Admin: Google sign-in with the email in `schema.sql` and `supabase-config.js`. Full editing, import, backup and activity log.
@@ -46,7 +47,7 @@ Upload the new app files first, then run any new `update-vNN.sql` once in Supaba
 ## Marks (side app)
 
 1. Open `marks.html` (or tap Marks in the top bar).
-2. Teachers sign in with the same Microsoft account. They key in raw marks for their own class or group only. Every signed-in teacher can use Analysis and Slips.
+2. Teachers sign in with the same Microsoft account. They key in raw marks for their own class or group only. A subject they add themselves waits until the admin allows it. Every signed-in teacher can use Analysis and Slips.
 3. Admin sets assessment types, weights, grade ranges, pass mark and terms in Marks > Setup.
 
 Marks are private: the public cannot read them.
